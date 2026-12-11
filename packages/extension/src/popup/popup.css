@@ -149,6 +149,10 @@ h1 {
   gap: 6px;
 }
 
+.counts-row[hidden] {
+  display: none;
+}
+
 .dot-sep {
   color: #475569;
 }
@@ -219,6 +223,8 @@ h2 {
   font-weight: 600;
   padding: 6px 10px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ghost-btn:hover,

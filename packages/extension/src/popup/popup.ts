@@ -30,15 +30,15 @@ function renderHealth(health: BridgeHealthResult): void {
     saveFeedback.className = 'feedback is-err';
     saveFeedback.textContent = health.error || 'Token mismatch.';
   } else if (health.status === 'unconfigured') {
-    statusBadge.textContent = 'Pair token';
+    statusBadge.textContent = 'Not paired';
     countsRow.hidden = true;
     saveFeedback.className = 'feedback';
-    saveFeedback.textContent = 'Paste your pairing token to enable Send to Agent.';
+    saveFeedback.textContent = 'Run init above for 1-click pairing, or paste a token.';
   } else {
     statusBadge.textContent = 'Offline';
     countsRow.hidden = true;
     saveFeedback.className = 'feedback is-err';
-    saveFeedback.textContent = health.error || 'Local MCP server offline.';
+    saveFeedback.textContent = health.error || 'MCP bridge offline.';
   }
 }
 

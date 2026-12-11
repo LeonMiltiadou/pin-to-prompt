@@ -52,6 +52,16 @@ await Promise.all([
     sourcemap: false,
   }),
   build({
+    entryPoints: [path.join(rootDir, 'src', 'content', 'pairBridge.ts')],
+    outfile: path.join(distDir, 'pair-bridge.js'),
+    bundle: true,
+    format: 'iife',
+    target: 'chrome120',
+    platform: 'browser',
+    minify: false,
+    sourcemap: false,
+  }),
+  build({
     entryPoints: [path.join(rootDir, 'src', 'popup', 'popup.ts')],
     outfile: path.join(distDir, 'popup.js'),
     bundle: true,

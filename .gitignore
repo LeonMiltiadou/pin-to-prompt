@@ -6,3 +6,4 @@ dist/
 *.mp4
 screenshot-*.png
 .video-tmp/
+packages/extension/pin-to-prompt-extension.zip

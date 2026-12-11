@@ -1,7 +1,8 @@
 {
   "name": "pin-to-prompt-mcp",
   "version": "0.1.0",
-  "description": "Local MCP server and localhost HTTP bridge for the Pin-to-Prompt Chrome extension",
+  "description": "Local MCP server, universal agent installer, and HTTP bridge for the Pin-to-Prompt Chrome extension",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
@@ -9,8 +10,26 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "chrome-extension",
+    "ui-feedback",
+    "screenshot",
+    "claude-code",
+    "codex",
+    "cursor",
+    "gemini"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LeonMiltiadou/pin-to-prompt.git",
+    "directory": "packages/mcp"
+  },
+  "homepage": "https://github.com/LeonMiltiadou/pin-to-prompt#readme",
   "scripts": {
     "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
     "pretest": "npm run build",

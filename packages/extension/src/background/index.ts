@@ -1,27 +1,13 @@
 import {
-  DEFAULT_BRIDGE_URL,
   type BridgeHealthResult,
   type ExtensionSettings,
   type RuntimeMessage,
   type SendPinsPayload,
 } from '../shared/types';
+import { isLoopbackBridgeUrl, normalizeServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot } from './compositor';
 
 const STORAGE_KEY = 'pinToPromptSettings';
-
-function normalizeServerUrl(url: string | undefined): string {
-  const trimmed = (url || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, '');
-  if (!trimmed) return DEFAULT_BRIDGE_URL;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
-      return DEFAULT_BRIDGE_URL;
-    }
-    return `${parsed.protocol}//${parsed.host}`;
-  } catch {
-    return DEFAULT_BRIDGE_URL;
-  }
-}
 
 async function loadSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.local.get(STORAGE_KEY);
@@ -52,7 +38,7 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
       serverUrl: settings.serverUrl,
       openCount: 0,
       resolvedCount: 0,
-      error: 'Paste your pairing token from `pin-to-prompt-mcp --setup`.',
+      error: 'Run `npx -y pin-to-prompt-mcp init` or paste your pairing token.',
     };
   }
 
@@ -197,6 +183,69 @@ async function handleSendPins(
   return { ok: Boolean(json.ok), count: json.count, captureId: json.captureId };
 }
 
+async function handlePairWithNonce(
+  bridgeUrl: string,
+  nonce: string,
+): Promise<{ ok: boolean; bridgeUrl?: string; health?: BridgeHealthResult; error?: string }> {
+  const normalizedBridgeUrl = normalizeServerUrl(bridgeUrl);
+  if (!isLoopbackBridgeUrl(normalizedBridgeUrl)) {
+    return { ok: false, error: 'Auto-pairing is only allowed for localhost bridges.' };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${normalizedBridgeUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ nonce }),
+    });
+  } catch {
+    return { ok: false, error: 'Could not reach local Pin-to-Prompt bridge.' };
+  }
+
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    token?: string;
+    bridgeUrl?: string;
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok || typeof data.token !== 'string' || !data.token.trim()) {
+    return {
+      ok: false,
+      error: data.error || `Pairing rejected (HTTP ${response.status}).`,
+    };
+  }
+
+  const targetUrl =
+    typeof data.bridgeUrl === 'string' && isLoopbackBridgeUrl(data.bridgeUrl)
+      ? normalizeServerUrl(data.bridgeUrl)
+      : normalizedBridgeUrl;
+
+  const saved = await saveSettings({
+    serverUrl: targetUrl,
+    token: data.token.trim(),
+  });
+
+  const health = await checkBridgeHealth(saved);
+  if (health.status !== 'connected') {
+    return {
+      ok: false,
+      bridgeUrl: saved.serverUrl,
+      health,
+      error: health.error || 'Token saved, but bridge health check failed.',
+    };
+  }
+
+  return {
+    ok: true,
+    bridgeUrl: saved.serverUrl,
+    health,
+  };
+}
+
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'toggle-pin-mode') return;
   const tab = await getActiveTab();
@@ -263,6 +312,12 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
       case 'BRIDGE_HEALTH': {
         const health = await checkBridgeHealth(message.settings);
         sendResponse(health);
+        return;
+      }
+
+      case 'PAIR_WITH_NONCE': {
+        const result = await handlePairWithNonce(message.bridgeUrl, message.nonce);
+        sendResponse(result);
         return;
       }
 

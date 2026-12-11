@@ -36,8 +36,19 @@
 
       <section class="section">
         <div class="section-head">
-          <h2>Local MCP Pairing</h2>
-          <span class="port-hint">127.0.0.1 only</span>
+          <h2>Quick Setup (All Agents)</h2>
+          <button id="copy-cmd-btn" type="button" class="link-btn">Copy</button>
+        </div>
+        <pre id="setup-cmd" class="code-box">npx -y pin-to-prompt-mcp init</pre>
+        <p class="muted-note">
+          Works with Claude Code, Codex, Gemini, Cursor, Windsurf, and Pi. Auto-pairs this extension in one click.
+        </p>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Bridge Connection</h2>
+          <span class="port-hint">Local or HTTPS</span>
         </div>
 
         <label class="field">
@@ -48,7 +59,13 @@
         <label class="field">
           <span>Pairing token</span>
           <div class="token-row">
-            <input id="token-input" type="password" placeholder="Paste token from --setup" spellcheck="false" autocomplete="off" />
+            <input
+              id="token-input"
+              type="password"
+              placeholder="Auto-filled by init, or paste token"
+              spellcheck="false"
+              autocomplete="off"
+            />
             <button id="reveal-btn" type="button" class="ghost-btn" title="Show or hide token">Show</button>
           </div>
         </label>
@@ -57,17 +74,6 @@
           <button id="save-btn" type="button" class="secondary-btn">Save &amp; Test</button>
           <span id="save-feedback" class="feedback"></span>
         </div>
-      </section>
-
-      <section class="section">
-        <div class="section-head">
-          <h2>Agent Setup (1 line)</h2>
-          <button id="copy-cmd-btn" type="button" class="link-btn">Copy</button>
-        </div>
-        <pre id="setup-cmd" class="code-box">claude mcp add pin-to-prompt -- npx -y pin-to-prompt-mcp</pre>
-        <p class="muted-note">
-          Run <code>npx pin-to-prompt-mcp --setup</code> for your pairing token and Cursor / Codex config.
-        </p>
       </section>
     </div>
 
