@@ -3,11 +3,20 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:mcp": "npm --workspace=packages/mcp run build",
+    "build:extension": "npm --workspace=packages/extension run build",
+    "build:all": "npm run build && npm run build:mcp && npm run build:extension",
     "preview": "vite preview --port 4174",
     "test": "vitest run",
+    "test:mcp": "npm --workspace=packages/mcp test",
+    "test:extension": "npm --workspace=packages/extension test",
+    "test:all": "npm test && npm run test:mcp && npm run test:extension",
     "test:watch": "vitest"
   },
   "dependencies": {

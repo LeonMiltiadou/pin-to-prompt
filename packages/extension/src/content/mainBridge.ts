@@ -1,0 +1,160 @@
+// Runs in world: "MAIN" (CSP-safe via chrome.scripting.executeScript)
+// Captures React/Vue/Svelte component hints and recent page console errors for Pin-to-Prompt.
+
+interface MainBridgeConsoleEntry {
+  type: 'error' | 'unhandledrejection';
+  message: string;
+  timestamp: string;
+}
+
+interface MainBridgeWindow extends Window {
+  __pinToPromptMainBridgeLoaded?: boolean;
+}
+
+(function initPinToPromptMainBridge() {
+  const win = window as MainBridgeWindow;
+  if (win.__pinToPromptMainBridgeLoaded) return;
+  win.__pinToPromptMainBridgeLoaded = true;
+
+  const MAX_ERRORS = 20;
+  const errors: MainBridgeConsoleEntry[] = [];
+
+  function pushError(type: 'error' | 'unhandledrejection', raw: unknown) {
+    const message = formatUnknown(raw).slice(0, 500);
+    if (!message) return;
+    errors.push({
+      type,
+      message,
+      timestamp: new Date().toISOString(),
+    });
+    if (errors.length > MAX_ERRORS) {
+      errors.splice(0, errors.length - MAX_ERRORS);
+    }
+  }
+
+  function formatUnknown(val: unknown): string {
+    if (typeof val === 'string') return val;
+    if (val instanceof Error) return val.message || val.name;
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  }
+
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    try {
+      pushError('error', args.map(formatUnknown).join(' '));
+    } catch {
+      // ignore
+    }
+    return origConsoleError(...args);
+  };
+
+  window.addEventListener('error', (event) => {
+    const msg = event.error ? formatUnknown(event.error) : event.message;
+    pushError('error', msg);
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    pushError('unhandledrejection', event.reason);
+  });
+
+  function inspectFrameworkComponent(el: Element): {
+    componentName?: string;
+    debugSource?: { fileName?: string; lineNumber?: number; columnNumber?: number };
+  } {
+    const rec = el as unknown as Record<string, unknown>;
+
+    // 1. React (__reactFiber$ or __reactInternalInstance$)
+    const keys = Object.keys(rec);
+    const reactKey = keys.find(
+      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'),
+    );
+    if (reactKey) {
+      let fiber = rec[reactKey] as Record<string, unknown> | null | undefined;
+      let steps = 0;
+      while (fiber && steps < 30) {
+        steps += 1;
+        const type = fiber.type as
+          | string
+          | { displayName?: string; name?: string; render?: { displayName?: string; name?: string } }
+          | undefined;
+        if (type && typeof type !== 'string') {
+          const name = type.displayName || type.name || type.render?.displayName || type.render?.name;
+          if (name && !name.startsWith('_') && name !== 'Fragment' && name !== 'Suspense') {
+            const src = fiber._debugSource as
+              | { fileName?: string; lineNumber?: number; columnNumber?: number }
+              | undefined;
+            return {
+              componentName: name,
+              ...(src?.fileName
+                ? {
+                    debugSource: {
+                      fileName: src.fileName,
+                      lineNumber: src.lineNumber,
+                      columnNumber: src.columnNumber,
+                    },
+                  }
+                : {}),
+            };
+          }
+        }
+        fiber = fiber.return as Record<string, unknown> | null | undefined;
+      }
+    }
+
+    // 2. Vue 3 (__vueParentComponent) / Vue 2 (__vue__)
+    const vueComp = (rec.__vueParentComponent || rec.__vue__) as
+      | { type?: { name?: string; __name?: string; __file?: string }; $options?: { name?: string; __file?: string } }
+      | undefined;
+    if (vueComp) {
+      const name = vueComp.type?.name || vueComp.type?.__name || vueComp.$options?.name;
+      const file = vueComp.type?.__file || vueComp.$options?.__file;
+      if (name || file) {
+        return {
+          ...(name ? { componentName: name } : {}),
+          ...(file ? { debugSource: { fileName: file } } : {}),
+        };
+      }
+    }
+
+    // 3. Svelte dev builds (__svelte_meta)
+    const svelteMeta = rec.__svelte_meta as
+      | { loc?: { file?: string; line?: number; column?: number } }
+      | undefined;
+    if (svelteMeta?.loc?.file) {
+      const base = svelteMeta.loc.file.split('/').pop()?.replace(/\.svelte$/, '');
+      return {
+        ...(base ? { componentName: base } : {}),
+        debugSource: {
+          fileName: svelteMeta.loc.file,
+          lineNumber: svelteMeta.loc.line,
+          columnNumber: svelteMeta.loc.column,
+        },
+      };
+    }
+
+    return {};
+  }
+
+  window.addEventListener('pin-to-prompt:inspect', () => {
+    const target = document.querySelector('[data-ptp-inspect="1"]');
+    if (!target) return;
+    try {
+      const info = inspectFrameworkComponent(target);
+      target.setAttribute('data-ptp-inspect-result', JSON.stringify(info));
+    } catch {
+      target.setAttribute('data-ptp-inspect-result', '{}');
+    }
+  });
+
+  window.addEventListener('pin-to-prompt:get-errors', () => {
+    try {
+      document.documentElement.setAttribute('data-ptp-errors', JSON.stringify(errors));
+    } catch {
+      document.documentElement.setAttribute('data-ptp-errors', '[]');
+    }
+  });
+})();

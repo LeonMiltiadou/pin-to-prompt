@@ -1,0 +1,30 @@
+{
+  "name": "pin-to-prompt-mcp",
+  "version": "0.1.0",
+  "description": "Local MCP server and localhost HTTP bridge for the Pin-to-Prompt Chrome extension",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "pin-to-prompt-mcp": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
