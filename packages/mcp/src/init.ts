@@ -1,0 +1,483 @@
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export type AgentId =
+  | 'claude-code'
+  | 'codex'
+  | 'gemini'
+  | 'antigravity'
+  | 'cursor'
+  | 'windsurf'
+  | 'claude-desktop'
+  | 'pi';
+
+export const ALL_AGENT_IDS: readonly AgentId[] = [
+  'claude-code',
+  'codex',
+  'gemini',
+  'antigravity',
+  'cursor',
+  'windsurf',
+  'claude-desktop',
+  'pi',
+];
+
+const AGENT_ALIASES: Record<string, AgentId> = {
+  claude: 'claude-code',
+  'claude-code': 'claude-code',
+  claudecode: 'claude-code',
+  codex: 'codex',
+  'codex-cli': 'codex',
+  gemini: 'gemini',
+  'gemini-cli': 'gemini',
+  antigravity: 'antigravity',
+  cursor: 'cursor',
+  windsurf: 'windsurf',
+  'claude-desktop': 'claude-desktop',
+  claudedesktop: 'claude-desktop',
+  desktop: 'claude-desktop',
+  pi: 'pi',
+};
+
+export interface ServerEntrySpec {
+  command: string;
+  args: string[];
+}
+
+export type AgentConfigStatus =
+  | 'configured'
+  | 'already-configured'
+  | 'would-configure'
+  | 'not-detected'
+  | 'error';
+
+export interface AgentConfigResult {
+  agent: AgentId;
+  label: string;
+  configPath: string;
+  status: AgentConfigStatus;
+  error?: string;
+}
+
+export interface ConfigureAgentsOptions {
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  local?: boolean;
+  cliPath?: string;
+  dryRun?: boolean;
+  only?: string[];
+  commandExists?: (cmd: string) => boolean;
+}
+
+export function parseOnlyAgents(rawValues: string[]): AgentId[] {
+  const result: AgentId[] = [];
+  const seen = new Set<AgentId>();
+
+  for (const chunk of rawValues) {
+    for (const part of chunk.split(',')) {
+      const normalized = part.trim().toLowerCase();
+      if (!normalized) continue;
+      const mapped = AGENT_ALIASES[normalized];
+      if (!mapped) {
+        throw new Error(
+          `Unknown agent "${part.trim()}". Supported agents: ${ALL_AGENT_IDS.join(', ')}`,
+        );
+      }
+      if (!seen.has(mapped)) {
+        seen.add(mapped);
+        result.push(mapped);
+      }
+    }
+  }
+
+  return result;
+}
+
+export function defaultCommandExists(cmd: string): boolean {
+  const checker = process.platform === 'win32' ? 'where' : 'which';
+  const res = spawnSync(checker, [cmd], { stdio: 'ignore' });
+  return res.status === 0;
+}
+
+export function getClaudeDesktopConfigPath(
+  homeDir: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): string {
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  }
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    return path.join(appData, 'Claude', 'claude_desktop_config.json');
+  }
+  const xdgConfig = env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+  return path.join(xdgConfig, 'Claude', 'claude_desktop_config.json');
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function arraysEqual(a: unknown, b: string[]): boolean {
+  if (!Array.isArray(a) || a.length !== b.length) return false;
+  return a.every((item, idx) => item === b[idx]);
+}
+
+function upsertJsonMcpConfig(
+  configPath: string,
+  spec: ServerEntrySpec,
+  includeStdioType: boolean,
+  dryRun: boolean,
+): 'configured' | 'already-configured' | 'would-configure' {
+  let root: Record<string, unknown> = {};
+
+  if (fs.existsSync(configPath)) {
+    const raw = fs.readFileSync(configPath, 'utf8').trim();
+    if (raw.length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error(`Existing JSON file is malformed: ${configPath}`);
+      }
+      if (!isPlainObject(parsed)) {
+        throw new Error(`Expected JSON object in ${configPath}`);
+      }
+      root = parsed;
+    }
+  }
+
+  const existingServers = isPlainObject(root.mcpServers) ? { ...root.mcpServers } : {};
+  const currentEntry = existingServers['pin-to-prompt'];
+
+  const desiredEntry: Record<string, unknown> = includeStdioType
+    ? { type: 'stdio', command: spec.command, args: [...spec.args] }
+    : { command: spec.command, args: [...spec.args] };
+
+  if (
+    isPlainObject(currentEntry) &&
+    currentEntry.command === spec.command &&
+    arraysEqual(currentEntry.args, spec.args) &&
+    (!includeStdioType || currentEntry.type === 'stdio')
+  ) {
+    return 'already-configured';
+  }
+
+  if (dryRun) {
+    return 'would-configure';
+  }
+
+  existingServers['pin-to-prompt'] = desiredEntry;
+  const nextRoot = {
+    ...root,
+    mcpServers: existingServers,
+  };
+
+  writeFileAtomic(configPath, JSON.stringify(nextRoot, null, 2) + '\n');
+  return 'configured';
+}
+
+const CODEX_SECTION_HEADER_RE = /^\s*\[mcp_servers\.(?:pin-to-prompt|"pin-to-prompt"|'pin-to-prompt')\]\s*(?:#.*)?$/;
+const ANY_TOML_SECTION_RE = /^\s*\[/;
+
+export function upsertCodexTomlText(existingText: string, spec: ServerEntrySpec): { text: string; changed: boolean } {
+  const renderedBlock = [
+    '[mcp_servers.pin-to-prompt]',
+    `command = ${JSON.stringify(spec.command)}`,
+    `args = [${spec.args.map((arg) => JSON.stringify(arg)).join(', ')}]`,
+  ];
+
+  const normalized = existingText.replace(/\r\n/g, '\n');
+  const lines = normalized.length > 0 ? normalized.split('\n') : [];
+  // Drop single trailing empty split element from trailing newline
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  const headerIdx = lines.findIndex((line) => CODEX_SECTION_HEADER_RE.test(line));
+  let nextLines: string[];
+
+  if (headerIdx !== -1) {
+    let endIdx = headerIdx + 1;
+    while (endIdx < lines.length && !ANY_TOML_SECTION_RE.test(lines[endIdx])) {
+      endIdx += 1;
+    }
+
+    // Preserve a single blank line before the following section if one existed
+    const hasTrailingBlankBeforeNextSection =
+      endIdx < lines.length && endIdx > headerIdx + 1 && lines[endIdx - 1].trim() === '';
+
+    const replacement = hasTrailingBlankBeforeNextSection ? [...renderedBlock, ''] : renderedBlock;
+    nextLines = [...lines.slice(0, headerIdx), ...replacement, ...lines.slice(endIdx)];
+  } else {
+    if (lines.length === 0) {
+      nextLines = [...renderedBlock];
+    } else {
+      const needsBlank = lines[lines.length - 1].trim() !== '';
+      nextLines = needsBlank ? [...lines, '', ...renderedBlock] : [...lines, ...renderedBlock];
+    }
+  }
+
+  const nextText = nextLines.join('\n') + '\n';
+  const prevComparable = lines.length > 0 ? lines.join('\n') + '\n' : '';
+  return {
+    text: nextText,
+    changed: nextText !== prevComparable,
+  };
+}
+
+function upsertCodexTomlConfig(
+  configPath: string,
+  spec: ServerEntrySpec,
+  dryRun: boolean,
+): 'configured' | 'already-configured' | 'would-configure' {
+  const existing = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+  const { text, changed } = upsertCodexTomlText(existing, spec);
+
+  if (!changed) {
+    return 'already-configured';
+  }
+  if (dryRun) {
+    return 'would-configure';
+  }
+  writeFileAtomic(configPath, text);
+  return 'configured';
+}
+
+interface AgentTarget {
+  agent: AgentId;
+  label: string;
+  configPath: string;
+  detected: boolean;
+  format: 'json' | 'json-claude' | 'toml';
+}
+
+export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConfigResult[] {
+  const homeDir = options.homeDir ?? os.homedir();
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const dryRun = Boolean(options.dryRun);
+  const commandExists = options.commandExists ?? defaultCommandExists;
+  const onlySet = options.only && options.only.length > 0 ? new Set(parseOnlyAgents(options.only)) : null;
+
+  const spec: ServerEntrySpec = options.local
+    ? {
+        command: 'node',
+        args: [path.resolve(options.cliPath || path.join(import.meta.dirname, 'cli.js'))],
+      }
+    : {
+        command: 'npx',
+        args: ['-y', 'pin-to-prompt-mcp'],
+      };
+
+  const claudeCodePath = path.join(homeDir, '.claude.json');
+  const codexPath = path.join(homeDir, '.codex', 'config.toml');
+  const geminiPath = path.join(homeDir, '.gemini', 'settings.json');
+  const antigravityPath = path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json');
+  const cursorPath = path.join(homeDir, '.cursor', 'mcp.json');
+  const windsurfPath = path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json');
+  const claudeDesktopPath = getClaudeDesktopConfigPath(homeDir, platform, env);
+  const piPath = path.join(homeDir, '.pi', 'agent', 'mcp.json');
+
+  const antigravityDetected =
+    fs.existsSync(antigravityPath) || fs.existsSync(path.dirname(antigravityPath));
+
+  const targets: AgentTarget[] = [
+    {
+      agent: 'claude-code',
+      label: 'Claude Code',
+      configPath: claudeCodePath,
+      detected:
+        fs.existsSync(claudeCodePath) ||
+        fs.existsSync(path.join(homeDir, '.claude')) ||
+        commandExists('claude'),
+      format: 'json-claude',
+    },
+    {
+      agent: 'codex',
+      label: 'Codex CLI',
+      configPath: codexPath,
+      detected:
+        fs.existsSync(codexPath) ||
+        fs.existsSync(path.join(homeDir, '.codex')) ||
+        commandExists('codex'),
+      format: 'toml',
+    },
+    {
+      agent: 'gemini',
+      label: 'Gemini CLI',
+      configPath: geminiPath,
+      detected:
+        fs.existsSync(geminiPath) ||
+        fs.existsSync(path.join(homeDir, '.gemini')) ||
+        commandExists('gemini'),
+      format: 'json',
+    },
+    {
+      agent: 'antigravity',
+      label: 'Antigravity',
+      configPath: antigravityPath,
+      detected: antigravityDetected,
+      format: 'json',
+    },
+    {
+      agent: 'cursor',
+      label: 'Cursor',
+      configPath: cursorPath,
+      detected: fs.existsSync(cursorPath) || fs.existsSync(path.join(homeDir, '.cursor')),
+      format: 'json',
+    },
+    {
+      agent: 'windsurf',
+      label: 'Windsurf',
+      configPath: windsurfPath,
+      detected:
+        fs.existsSync(windsurfPath) || fs.existsSync(path.join(homeDir, '.codeium', 'windsurf')),
+      format: 'json',
+    },
+    {
+      agent: 'claude-desktop',
+      label: 'Claude Desktop',
+      configPath: claudeDesktopPath,
+      detected:
+        fs.existsSync(claudeDesktopPath) || fs.existsSync(path.dirname(claudeDesktopPath)),
+      format: 'json',
+    },
+    {
+      agent: 'pi',
+      label: 'Pi',
+      configPath: piPath,
+      detected:
+        fs.existsSync(piPath) ||
+        fs.existsSync(path.join(homeDir, '.pi', 'agent')) ||
+        fs.existsSync(path.join(homeDir, '.pi')) ||
+        commandExists('pi'),
+      format: 'json',
+    },
+  ];
+
+  const results: AgentConfigResult[] = [];
+
+  for (const target of targets) {
+    if (onlySet) {
+      // Allow `--only gemini` to also update Antigravity if present
+      const explicitlyIncluded =
+        onlySet.has(target.agent) ||
+        (target.agent === 'antigravity' && onlySet.has('gemini') && target.detected);
+      if (!explicitlyIncluded) {
+        continue;
+      }
+    } else if (!target.detected) {
+      results.push({
+        agent: target.agent,
+        label: target.label,
+        configPath: target.configPath,
+        status: 'not-detected',
+      });
+      continue;
+    }
+
+    try {
+      let status: 'configured' | 'already-configured' | 'would-configure';
+      if (target.format === 'toml') {
+        status = upsertCodexTomlConfig(target.configPath, spec, dryRun);
+      } else {
+        status = upsertJsonMcpConfig(target.configPath, spec, target.format === 'json-claude', dryRun);
+      }
+
+      results.push({
+        agent: target.agent,
+        label: target.label,
+        configPath: target.configPath,
+        status,
+      });
+    } catch (err: unknown) {
+      results.push({
+        agent: target.agent,
+        label: target.label,
+        configPath: target.configPath,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return results;
+}
+
+export function formatInitSummary(results: AgentConfigResult[], options: { dryRun?: boolean; local?: boolean }): string {
+  const lines: string[] = [];
+  lines.push(options.dryRun ? 'Pin-to-Prompt MCP Init (dry run)' : 'Pin-to-Prompt MCP Init');
+  lines.push('================================');
+  lines.push(
+    options.local
+      ? 'Server command: local node binary (--local)'
+      : 'Server command: npx -y pin-to-prompt-mcp',
+  );
+  lines.push('');
+
+  const configured = results.filter(
+    (r) => r.status === 'configured' || r.status === 'already-configured' || r.status === 'would-configure',
+  );
+  const errors = results.filter((r) => r.status === 'error');
+  const notDetected = results.filter((r) => r.status === 'not-detected');
+
+  if (configured.length === 0 && errors.length === 0) {
+    lines.push('No supported coding agents were auto-detected on this machine.');
+    lines.push(`Pass --only <agent> to create a config explicitly (${ALL_AGENT_IDS.join(', ')}).`);
+  } else {
+    for (const item of configured) {
+      const badge =
+        item.status === 'configured'
+          ? '[configured]'
+          : item.status === 'would-configure'
+            ? '[would configure]'
+            : '[up to date]';
+      lines.push(`  ${badge.padEnd(18)} ${item.label.padEnd(15)} ${item.configPath}`);
+    }
+    for (const item of errors) {
+      lines.push(`  ${'[error]'.padEnd(18)} ${item.label.padEnd(15)} ${item.configPath} (${item.error})`);
+    }
+  }
+
+  if (notDetected.length > 0) {
+    lines.push('');
+    lines.push(`Not detected: ${notDetected.map((r) => r.label).join(', ')}`);
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function openUrlInBrowser(url: string, platform: NodeJS.Platform = process.platform): boolean {
+  try {
+    let child;
+    if (platform === 'darwin') {
+      child = spawn('open', [url], { detached: true, stdio: 'ignore' });
+    } else if (platform === 'win32') {
+      child = spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });
+    } else {
+      child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+    }
+    child.on('error', () => {
+      // Ignore launch errors in headless environments
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}

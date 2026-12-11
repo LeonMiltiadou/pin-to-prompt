@@ -1,7 +1,10 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { startBridge } from './bridge.js';
+import { requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
 import { BRIDGE_HOST, loadOrCreateConfig, resolvePort } from './config.js';
+import { configureAgents, formatInitSummary, openUrlInBrowser } from './init.js';
+import { DEFAULT_PAIR_TTL_MS, PairingManager } from './pairing.js';
 import { createPinMcpServer } from './server.js';
 import { PinStore } from './store.js';
 
@@ -11,10 +14,21 @@ function printHelp(): void {
       'pin-to-prompt-mcp - Local MCP server + localhost bridge for the Pin-to-Prompt Chrome extension',
       '',
       'Usage:',
-      '  pin-to-prompt-mcp                Start the stdio MCP server and localhost bridge',
-      '  pin-to-prompt-mcp --setup        Print pairing token and copy-paste MCP config snippets',
-      '  pin-to-prompt-mcp --print-token  Print only the local pairing token',
-      '  pin-to-prompt-mcp --help         Show this help message',
+      '  pin-to-prompt-mcp                 Start the stdio MCP server and localhost bridge',
+      '  pin-to-prompt-mcp init [flags]    Auto-configure installed coding agents and pair Chrome extension',
+      '  pin-to-prompt-mcp pair [flags]    Open a 1-click pairing link for the Chrome extension',
+      '  pin-to-prompt-mcp --daemon        Run persistent HTTP bridge + Streamable HTTP /mcp endpoint (no stdio)',
+      '  pin-to-prompt-mcp --setup         Print pairing token and manual MCP config snippets',
+      '  pin-to-prompt-mcp --print-token   Print only the local pairing token',
+      '  pin-to-prompt-mcp --help          Show this help message',
+      '',
+      'Init / Pair flags:',
+      '  --dry-run                         Show detected agents and planned edits without writing files',
+      '  --only <agents>                   Comma-separated list: claude-code,codex,gemini,antigravity,cursor,windsurf,claude-desktop,pi',
+      '  --local                           Register local `node <cli-path>` instead of `npx -y pin-to-prompt-mcp`',
+      '  --no-open                         Print the pairing link without opening the browser',
+      '  --no-pair                         Configure agents only (skip browser pairing step)',
+      '  --port <port>                     Override localhost bridge port (default: 47832)',
       '',
       'Environment variables:',
       '  PIN_TO_PROMPT_PORT   Localhost bridge port (default: 47832)',
@@ -43,14 +57,20 @@ function printSetup(token: string, port: number, configPath: string): void {
       'Pin-to-Prompt MCP Setup',
       '=======================',
       '',
+      'Quickest setup (all agents + 1-click browser pairing):',
+      '  npx -y pin-to-prompt-mcp init',
+      '',
       `Bridge URL:     http://${BRIDGE_HOST}:${port}`,
+      `MCP endpoint:   http://${BRIDGE_HOST}:${port}/mcp`,
       `Pairing token:  ${token}`,
       `Config file:    ${configPath} (0600)`,
+      '',
+      'Manual agent config snippets:',
       '',
       '1. Claude Code:',
       '   claude mcp add pin-to-prompt -- npx -y pin-to-prompt-mcp',
       '',
-      '2. Cursor / Windsurf / Claude Desktop (mcp.json):',
+      '2. Cursor / Windsurf / Gemini / Claude Desktop / Pi (mcp.json):',
       mcpJson,
       '',
       '3. Codex CLI (~/.codex/config.toml):',
@@ -58,23 +78,253 @@ function printSetup(token: string, port: number, configPath: string): void {
       '   command = "npx"',
       '   args = ["-y", "pin-to-prompt-mcp"]',
       '',
-      '4. Chrome extension popup:',
-      `   Paste the pairing token above into the Pin-to-Prompt popup and click Save.`,
+      '4. Chrome extension:',
+      '   Run `npx -y pin-to-prompt-mcp pair` for 1-click pairing, or paste the token above into the popup.',
       '',
     ].join('\n'),
   );
 }
 
+function getFlagValues(args: string[], flagName: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === flagName) {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error(`Missing value for ${flagName}`);
+      }
+      values.push(next);
+      i += 1;
+    } else if (arg.startsWith(`${flagName}=`)) {
+      values.push(arg.slice(flagName.length + 1));
+    }
+  }
+  return values;
+}
+
+function parsePortOverride(args: string[]): number | undefined {
+  const raw = getFlagValues(args, '--port');
+  if (raw.length === 0) return undefined;
+  const parsed = Number.parseInt(raw[raw.length - 1], 10);
+  if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
+    throw new Error(`Invalid port value "${raw[raw.length - 1]}"`);
+  }
+  return parsed;
+}
+
+async function runPairFlow(options: {
+  token: string;
+  baseDir: string;
+  port: number;
+  noOpen: boolean;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  const host = BRIDGE_HOST;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PAIR_TTL_MS;
+
+  // 1. Reuse an already-running bridge if one is listening on this port
+  const existing = await requestPairNonceFromRunningBridge(host, options.port, options.token);
+  if (existing.ok) {
+    process.stdout.write(`Reusing running bridge at http://${host}:${options.port}\n`);
+    process.stdout.write(`Pairing link (expires in ${Math.round(existing.expiresInMs / 1000)}s):\n  ${existing.pairUrl}\n`);
+    if (!options.noOpen) {
+      const opened = openUrlInBrowser(existing.pairUrl);
+      if (opened) {
+        process.stdout.write('Opened pairing link in your default browser.\n');
+      }
+    }
+    return true;
+  }
+
+  // 2. Otherwise spin up a short-lived pairing server until redeemed or timed out
+  let markPaired: (() => void) | null = null;
+  const pairedPromise = new Promise<'paired'>((resolve) => {
+    markPaired = () => resolve('paired');
+  });
+
+  const pairing = new PairingManager({
+    ttlMs: timeoutMs,
+    onRedeemed: () => {
+      markPaired?.();
+    },
+  });
+
+  const store = new PinStore(options.baseDir);
+  const bridge = await startBridge({
+    store,
+    token: options.token,
+    port: options.port,
+    host,
+    pairing,
+  });
+
+  if (bridge.mode === 'shared') {
+    const retry = await requestPairNonceFromRunningBridge(host, options.port, options.token);
+    if (retry.ok) {
+      process.stdout.write(`Reusing running bridge at http://${host}:${options.port}\n`);
+      process.stdout.write(`Pairing link (expires in ${Math.round(retry.expiresInMs / 1000)}s):\n  ${retry.pairUrl}\n`);
+      if (!options.noOpen) {
+        openUrlInBrowser(retry.pairUrl);
+      }
+      return true;
+    }
+  }
+
+  if (bridge.mode !== 'owner') {
+    process.stderr.write(
+      `[pin-to-prompt-mcp] Port ${options.port} is in use by another process. Set PIN_TO_PROMPT_PORT to choose another port, or paste your token manually in the extension popup.\n`,
+    );
+    return false;
+  }
+
+  const created = pairing.createNonce();
+  const pairUrl = `http://${bridge.host}:${bridge.port}/pair#${created.nonce}`;
+  process.stdout.write(`Pairing link (expires in ${Math.round(created.expiresInMs / 1000)}s):\n  ${pairUrl}\n`);
+
+  if (!options.noOpen) {
+    const opened = openUrlInBrowser(pairUrl);
+    if (opened) {
+      process.stdout.write('Opened pairing link in your default browser. Waiting for extension confirmation...\n');
+    } else {
+      process.stdout.write('Open the link above in Chrome to finish pairing.\n');
+    }
+  } else {
+    process.stdout.write('Open the link above in Chrome to finish pairing.\n');
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelWait: ((reason: 'cancelled') => void) | null = null;
+
+  const cancelledPromise = new Promise<'cancelled'>((resolve) => {
+    cancelWait = resolve;
+  });
+  const timeoutPromise = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
+
+  const onSignal = () => cancelWait?.('cancelled');
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+
+  try {
+    const outcome = await Promise.race([pairedPromise, timeoutPromise, cancelledPromise]);
+    if (outcome === 'paired') {
+      // Allow the extension's immediate /health verification request to complete cleanly
+      await new Promise((r) => setTimeout(r, 1200));
+      process.stdout.write('Paired! Your Chrome extension is connected.\n');
+      return true;
+    }
+    if (outcome === 'timeout') {
+      process.stdout.write(
+        'Pairing link timed out before the extension connected. Run `npx -y pin-to-prompt-mcp pair` to try again.\n',
+      );
+      return false;
+    }
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+    await bridge.close().catch(() => {});
+  }
+}
+
+async function runDaemon(port: number, token: string, baseDir: string): Promise<void> {
+  const store = new PinStore(baseDir);
+  const bridge = await startBridge({
+    store,
+    token,
+    port,
+  });
+
+  if (bridge.mode !== 'owner') {
+    const reason =
+      bridge.mode === 'shared'
+        ? `Another Pin-to-Prompt bridge is already running on http://${bridge.host}:${bridge.port}.`
+        : `Port ${bridge.port} is already in use by another process.`;
+    process.stderr.write(`[pin-to-prompt-mcp] Failed to start daemon: ${reason}\n`);
+    process.exit(1);
+  }
+
+  process.stderr.write(
+    `[pin-to-prompt-mcp] Daemon listening on http://${bridge.host}:${bridge.port} (MCP: /mcp, Bridge: /pins, Pair: /pair)\n`,
+  );
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await bridge.close();
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  };
+
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  const subcommand = args[0] && !args[0].startsWith('-') ? args[0] : null;
 
-  if (args.includes('--help') || args.includes('-h')) {
+  if (args.includes('--help') || args.includes('-h') || subcommand === 'help') {
     printHelp();
     return;
   }
 
+  const portOverride = parsePortOverride(args);
+  const port = resolvePort(portOverride);
+
+  if (subcommand === 'init') {
+    const dryRun = args.includes('--dry-run');
+    const local = args.includes('--local');
+    const noOpen = args.includes('--no-open');
+    const noPair = args.includes('--no-pair');
+    const only = getFlagValues(args, '--only');
+    const cliPath = fileURLToPath(import.meta.url);
+
+    const results = configureAgents({
+      local,
+      cliPath,
+      dryRun,
+      only: only.length > 0 ? only : undefined,
+    });
+    process.stdout.write(formatInitSummary(results, { dryRun, local }));
+
+    const hasErrors = results.some((r) => r.status === 'error');
+    if (dryRun || noPair) {
+      if (hasErrors) process.exitCode = 1;
+      return;
+    }
+
+    const { config, paths } = loadOrCreateConfig();
+    await runPairFlow({
+      token: config.token,
+      baseDir: paths.baseDir,
+      port,
+      noOpen,
+    });
+    if (hasErrors) process.exitCode = 1;
+    return;
+  }
+
   const { config, paths } = loadOrCreateConfig();
-  const port = resolvePort();
+
+  if (subcommand === 'pair') {
+    const noOpen = args.includes('--no-open');
+    const ok = await runPairFlow({
+      token: config.token,
+      baseDir: paths.baseDir,
+      port,
+      noOpen,
+    });
+    if (!ok) process.exitCode = 1;
+    return;
+  }
 
   if (args.includes('--print-token')) {
     process.stdout.write(`${config.token}\n`);
@@ -83,6 +333,11 @@ async function main(): Promise<void> {
 
   if (args.includes('--setup')) {
     printSetup(config.token, port, paths.configPath);
+    return;
+  }
+
+  if (args.includes('--daemon')) {
+    await runDaemon(port, config.token, paths.baseDir);
     return;
   }
 

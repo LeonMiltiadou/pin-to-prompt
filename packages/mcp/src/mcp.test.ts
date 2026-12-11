@@ -1,11 +1,14 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startBridge, type BridgeHandle } from './bridge.js';
 import { loadOrCreateConfig, verifyToken } from './config.js';
+import { PairingManager } from './pairing.js';
 import { createToolHandlers } from './server.js';
 import { PinStore } from './store.js';
 import type { PinSubmissionInput } from './types.js';
@@ -325,6 +328,253 @@ describe('real stdio MCP server round-trip', () => {
       expect(clearText).toContain('Cleared 2 pins');
     } finally {
       await client.close();
+    }
+  });
+});
+
+describe('1-click /pair nonce generation, single-use redemption, expiry, and origin enforcement', () => {
+  it('serves /pair confirmation page, redeems once for extension/bridge origin, rejects reuse, expiry, and evil origins', async () => {
+    const dir = makeTempDir();
+    const { config } = loadOrCreateConfig(dir);
+    const store = new PinStore(dir);
+
+    let fakeNow = 1_700_000_000_000;
+    const pairing = new PairingManager({ ttlMs: 60_000, now: () => fakeNow });
+    const bridge = await startBridge({ store, token: config.token, port: 0, pairing });
+    activeBridges.push(bridge);
+
+    const baseUrl = `http://127.0.0.1:${bridge.port}`;
+    const extOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+
+    // GET /pair serves confirmation HTML without requiring auth token
+    const pairPageRes = await fetch(`${baseUrl}/pair`);
+    expect(pairPageRes.status).toBe(200);
+    expect(pairPageRes.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(pairPageRes.headers.get('cache-control')).toBe('no-store');
+    const html = await pairPageRes.text();
+    expect(html).toContain('data-pin-to-prompt-pair="1"');
+
+    // POST /pair/create requires auth token
+    const unauthCreate = await fetch(`${baseUrl}/pair/create`, { method: 'POST' });
+    expect(unauthCreate.status).toBe(401);
+
+    const createRes = await fetch(`${baseUrl}/pair/create`, {
+      method: 'POST',
+      headers: { 'X-Pin-Token': config.token },
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { ok: boolean; nonce: string; pairUrl: string };
+    expect(created.ok).toBe(true);
+    expect(created.nonce).toMatch(/^[a-f0-9]{32}$/);
+    expect(created.pairUrl).toBe(`${baseUrl}/pair#${created.nonce}`);
+
+    // Invalid origins (external site, different localhost port, or missing Origin) are rejected with 403
+    const evilOriginRes = await fetch(`${baseUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: created.nonce }),
+    });
+    expect(evilOriginRes.status).toBe(403);
+
+    const otherPortRes = await fetch(`${baseUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: created.nonce }),
+    });
+    expect(otherPortRes.status).toBe(403);
+
+    const missingOriginRes = await fetch(`${baseUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: created.nonce }),
+    });
+    expect(missingOriginRes.status).toBe(403);
+
+    // Valid chrome-extension origin redeems once and returns token + bridgeUrl
+    const redeemRes = await fetch(`${baseUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: { Origin: extOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: created.nonce }),
+    });
+    expect(redeemRes.status).toBe(200);
+    expect(redeemRes.headers.get('access-control-allow-origin')).toBe(extOrigin);
+    const redeemed = (await redeemRes.json()) as { ok: boolean; token: string; bridgeUrl: string };
+    expect(redeemed).toEqual({
+      ok: true,
+      token: config.token,
+      bridgeUrl: baseUrl,
+    });
+
+    // Reusing the same nonce fails immediately (single-use)
+    const reuseRes = await fetch(`${baseUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: { Origin: extOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: created.nonce }),
+    });
+    expect(reuseRes.status).toBe(401);
+
+    // Nonce expires strictly after 60s TTL
+    const expiring = pairing.createNonce();
+    fakeNow += 60_001;
+    const expiredRes = await fetch(`${baseUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: expiring.nonce }),
+    });
+    expect(expiredRes.status).toBe(401);
+    const expiredJson = (await expiredRes.json()) as { ok: boolean; error: string };
+    expect(expiredJson.error).toMatch(/expired/i);
+  });
+});
+
+describe('persistent --daemon mode & Streamable HTTP /mcp round-trip', () => {
+  it('stays running without stdin, enforces /mcp auth & origin, and serves concurrent StreamableHTTP clients', async () => {
+    const dir = makeTempDir();
+    const { config } = loadOrCreateConfig(dir);
+    const port = 48100 + Math.floor(Math.random() * 800);
+    const cliPath = path.resolve(import.meta.dirname, '../dist/cli.js');
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // Spawn --daemon with stdin closed/ignored (like systemd /dev/null)
+    const daemon = spawn(process.execPath, [cliPath, '--daemon', '--port', String(port)], {
+      env: {
+        ...process.env,
+        PIN_TO_PROMPT_DIR: dir,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stderrText = '';
+    daemon.stderr?.on('data', (chunk: Buffer) => {
+      stderrText += chunk.toString('utf8');
+    });
+
+    const waitUntilReady = async () => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (daemon.exitCode !== null) {
+          throw new Error(`Daemon exited early (${daemon.exitCode}): ${stderrText}`);
+        }
+        try {
+          const res = await fetch(`${baseUrl}/health`, {
+            headers: { Authorization: `Bearer ${config.token}` },
+          });
+          if (res.ok) return;
+        } catch {
+          // still starting
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error(`Daemon did not become ready in time: ${stderrText}`);
+    };
+
+    try {
+      await waitUntilReady();
+
+      // Missing or invalid auth on /mcp is rejected with 401
+      const unauthMcp = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      expect(unauthMcp.status).toBe(401);
+
+      const badAuthMcp = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer wrong-token',
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      expect(badAuthMcp.status).toBe(401);
+
+      // Arbitrary external browser Origin on /mcp is rejected with 403
+      const evilOriginMcp = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil.example',
+          Authorization: `Bearer ${config.token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      expect(evilOriginMcp.status).toBe(403);
+
+      // Post pins + annotated PNG to the daemon's extension bridge
+      const postRes = await fetch(`${baseUrl}/pins`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Pin-Token': config.token,
+        },
+        body: JSON.stringify(sampleSubmission()),
+      });
+      expect(postRes.status).toBe(201);
+
+      // Connect two concurrent Streamable HTTP MCP clients (Bearer token + X-Pin-Token)
+      const clientA = new Client({ name: 'streamable-client-a', version: '1.0.0' });
+      const clientB = new Client({ name: 'streamable-client-b', version: '1.0.0' });
+      const transportA = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+        requestInit: {
+          headers: { Authorization: `Bearer ${config.token}` },
+        },
+      });
+      const transportB = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+        requestInit: {
+          headers: { 'X-Pin-Token': config.token },
+        },
+      });
+
+      await Promise.all([clientA.connect(transportA), clientB.connect(transportB)]);
+
+      try {
+        const [toolsA, toolsB] = await Promise.all([clientA.listTools(), clientB.listTools()]);
+        expect(toolsA.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'resolve_pins']);
+        expect(toolsB.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'resolve_pins']);
+
+        const getResult = await clientA.callTool({
+          name: 'get_pins',
+          arguments: { status: 'open', includeScreenshot: true },
+        });
+        const content = getResult.content as Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+        expect(content).toHaveLength(2);
+        expect(content[0].type).toBe('text');
+        expect(content[0].text).toContain('Align CTA button vertically with heading');
+        expect(content[0].text).toContain('BillingHeader');
+        expect(content[1]).toEqual({
+          type: 'image',
+          data: SAMPLE_PNG_BASE64,
+          mimeType: 'image/png',
+        });
+
+        const resolveResult = await clientB.callTool({
+          name: 'resolve_pins',
+          arguments: { pinIds: ['pin-1'], resolution: 'Fixed via Streamable HTTP MCP' },
+        });
+        const resolveText = (resolveResult.content as Array<{ text?: string }>)[0]?.text || '';
+        expect(resolveText).toContain('Resolved 1 pin');
+
+        const afterHealth = await fetch(`${baseUrl}/health`, {
+          headers: { 'X-Pin-Token': config.token },
+        });
+        const stats = (await afterHealth.json()) as { openCount: number; resolvedCount: number };
+        expect(stats.openCount).toBe(1);
+        expect(stats.resolvedCount).toBe(1);
+      } finally {
+        await Promise.all([clientA.close(), clientB.close()]);
+      }
+    } finally {
+      if (daemon.exitCode === null) {
+        const exited = new Promise<number | null>((resolve) => {
+          daemon.once('exit', (code) => resolve(code));
+        });
+        daemon.kill('SIGTERM');
+        const code = await exited;
+        expect(code).toBe(0);
+      }
     }
   });
 });

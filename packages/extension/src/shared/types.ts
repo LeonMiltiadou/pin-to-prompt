@@ -103,6 +103,7 @@ export type RuntimeMessage =
   | { type: 'GET_SETTINGS' }
   | { type: 'SAVE_SETTINGS'; settings: ExtensionSettings }
   | { type: 'BRIDGE_HEALTH'; settings?: ExtensionSettings }
+  | { type: 'PAIR_WITH_NONCE'; bridgeUrl: string; nonce: string }
   | { type: 'SEND_PINS'; payload: SendPinsPayload }
   | { type: 'GET_BRIDGE_PINS'; url?: string }
   | { type: 'CLEAR_BRIDGE_PINS' };

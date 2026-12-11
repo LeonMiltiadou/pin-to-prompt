@@ -21,6 +21,18 @@
     "service_worker": "background.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1/pair*",
+        "http://localhost/pair*"
+      ],
+      "js": [
+        "pair-bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
   "commands": {
     "toggle-pin-mode": {
       "suggested_key": {
