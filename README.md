@@ -33,10 +33,11 @@ Useful `init` / `pair` flags:
 
 ### 3. Start pinning
 
-1. On any page (such as your `localhost` app), press `Alt+Shift+P` or click **Start Pin Mode** in the extension popup.
-2. Click any element to drop a numbered pin, type your note, and press `Enter` (`Esc` cancels cleanly).
-3. Optional: click the blur icon in the floating dock to pixelate sensitive areas before capture.
-4. Click **Send to Agent** (or **Copy** for a standalone Markdown prompt without MCP), then tell your coding agent: **"fix my pins"**.
+1. Start or reload your configured coding agent (or run `npx -y pin-to-prompt-mcp --daemon`) and confirm the extension popup shows a green **Connected** badge.
+2. On any page (such as your `localhost` app), press `Alt+Shift+P` or click **Start Pin Mode** in the extension popup.
+3. Click any element to drop a numbered pin, type your note, and press `Enter` (`Esc` cancels cleanly).
+4. Optional: click the blur icon in the floating dock to pixelate sensitive areas before capture.
+5. Click **Send to Agent** (or **Copy** for a standalone Markdown prompt without MCP), then tell your coding agent: **"fix my pins"**.
 
 ## Always-On Daemon & Remote Bridges (`--daemon` + `/mcp`)
 

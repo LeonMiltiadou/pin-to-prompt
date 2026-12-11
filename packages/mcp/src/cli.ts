@@ -290,6 +290,7 @@ async function main(): Promise<void> {
     const results = configureAgents({
       local,
       cliPath,
+      port,
       dryRun,
       only: only.length > 0 ? only : undefined,
     });

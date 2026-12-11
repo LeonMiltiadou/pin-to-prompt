@@ -340,11 +340,105 @@ describe('universal init agent installer', () => {
     expect(redeemed.ok).toBe(true);
     expect(redeemed.token).toBe(config.token);
 
-    // Cursor config was created inside temp HOME
+    // Cursor config was created inside temp HOME and propagated custom --port
     const cursorConfig = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'));
     expect(cursorConfig.mcpServers['pin-to-prompt']).toEqual({
       command: 'npx',
-      args: ['-y', 'pin-to-prompt-mcp'],
+      args: ['-y', 'pin-to-prompt-mcp', '--port', String(bridge.port)],
     });
+  });
+
+  it('preserves 0600 permissions, user JSON env/remote transports, and equivalent Codex TOML headers + extra keys', () => {
+    const home = makeTempHome();
+    const cursorPath = path.join(home, '.cursor', 'mcp.json');
+    writeJson(cursorPath, {
+      mcpServers: {
+        'pin-to-prompt': {
+          command: 'npx',
+          args: ['-y', 'pin-to-prompt-mcp'],
+          env: { PIN_TO_PROMPT_DIR: '/custom/dir' },
+        },
+      },
+    });
+    fs.chmodSync(cursorPath, 0o600);
+
+    const windsurfPath = path.join(home, '.codeium', 'windsurf', 'mcp_config.json');
+    writeJson(windsurfPath, {
+      mcpServers: {
+        'pin-to-prompt': {
+          type: 'http',
+          url: 'https://remote.example:8448/mcp',
+        },
+      },
+    });
+
+    const codexPath = path.join(home, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(codexPath), { recursive: true });
+    fs.writeFileSync(
+      codexPath,
+      [
+        '[mcp_servers . "pin-to-prompt"]',
+        'command = "npx"',
+        'args = ["-y", "pin-to-prompt-mcp"]',
+        'startup_timeout_sec = 30',
+        '',
+      ].join('\n'),
+      { encoding: 'utf8', mode: 0o600 },
+    );
+
+    // Re-running with default npx should preserve Codex extra key and report already-configured
+    const sameRun = configureAgents({
+      homeDir: home,
+      platform: 'linux',
+      env: {},
+      only: ['codex', 'windsurf'],
+      commandExists: () => false,
+    });
+    expect(sameRun.every((r) => r.status === 'already-configured')).toBe(true);
+    expect(fs.readFileSync(codexPath, 'utf8')).toContain('startup_timeout_sec = 30');
+
+    // Switching to --local should preserve Cursor `env`, preserve 0600 mode, update Codex in-place without duplicating table, and leave Windsurf HTTP entry alone
+    const localCli = '/opt/dev/pin-to-prompt/packages/mcp/dist/cli.js';
+    const localRun = configureAgents({
+      homeDir: home,
+      platform: 'linux',
+      env: {},
+      local: true,
+      cliPath: localCli,
+      only: ['cursor', 'codex', 'windsurf'],
+      commandExists: () => false,
+    });
+    expect(localRun.find((r) => r.agent === 'cursor')?.status).toBe('configured');
+    expect(localRun.find((r) => r.agent === 'codex')?.status).toBe('configured');
+    expect(localRun.find((r) => r.agent === 'windsurf')?.status).toBe('already-configured');
+
+    expect(fs.statSync(cursorPath).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(codexPath).mode & 0o777).toBe(0o600);
+
+    const updatedCursor = JSON.parse(fs.readFileSync(cursorPath, 'utf8'));
+    expect(updatedCursor.mcpServers['pin-to-prompt']).toEqual({
+      command: 'node',
+      args: [localCli],
+      env: { PIN_TO_PROMPT_DIR: '/custom/dir' },
+    });
+
+    const updatedWindsurf = JSON.parse(fs.readFileSync(windsurfPath, 'utf8'));
+    expect(updatedWindsurf.mcpServers['pin-to-prompt']).toEqual({
+      type: 'http',
+      url: 'https://remote.example:8448/mcp',
+    });
+
+    const updatedCodex = fs.readFileSync(codexPath, 'utf8');
+    expect((updatedCodex.match(/pin-to-prompt/g) || []).length).toBe(2); // header + cliPath
+    expect(updatedCodex).toContain('[mcp_servers . "pin-to-prompt"]');
+    expect(updatedCodex).toContain(`command = "node"\nargs = ["${localCli}"]`);
+    expect(updatedCodex).toContain('startup_timeout_sec = 30');
+
+    // Remote URL Codex table is never clobbered
+    const remoteCodex = upsertCodexTomlText(
+      '[mcp_servers.pin-to-prompt]\nurl = "https://remote.example:8448/mcp"\n',
+      { command: 'npx', args: ['-y', 'pin-to-prompt-mcp'] },
+    );
+    expect(remoteCodex.changed).toBe(false);
   });
 });

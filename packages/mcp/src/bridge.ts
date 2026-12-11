@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { BRIDGE_HOST, SERVER_VERSION, verifyToken } from './config.js';
@@ -7,6 +8,11 @@ import type { PinStore } from './store.js';
 import type { PinStatus, PinSubmissionInput } from './types.js';
 
 const MAX_BODY_BYTES = 24 * 1024 * 1024; // 24 MB ceiling for JSON + base64 PNG
+const IDENTIFY_CHALLENGE_RE = /^[a-f0-9]{16,128}$/i;
+
+export function computeIdentifyProof(token: string, challenge: string): string {
+  return crypto.createHmac('sha256', token).update(`pin-to-prompt-identify:${challenge}`).digest('hex');
+}
 
 export interface BridgeHandle {
   mode: 'owner' | 'shared' | 'port-conflict';
@@ -184,9 +190,41 @@ export function createBridgeServerContext(options: {
     const addr = server.address();
     const actualPort = typeof addr === 'object' && addr ? addr.port : options.port;
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-    const reqUrl = new URL(req.url || '/', `http://${host}:${actualPort}`);
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url || '/', `http://${host}:${actualPort}`);
+    } catch {
+      sendJson(res, 400, { ok: false, error: 'Invalid request target' });
+      return;
+    }
     const pathname = reqUrl.pathname;
     const bridgeUrl = `http://${host}:${actualPort}`;
+
+    // Cryptographic listener identity check so local CLI clients verify the bridge before sending X-Pin-Token
+    if (pathname === '/identify' && req.method === 'GET') {
+      if (!isAllowedOrigin(origin)) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
+        return;
+      }
+      const challenge = reqUrl.searchParams.get('challenge') || '';
+      if (!IDENTIFY_CHALLENGE_RE.test(challenge)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid challenge' }, origin);
+        return;
+      }
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          service: 'pin-to-prompt-mcp',
+          proof: computeIdentifyProof(token, challenge),
+        },
+        origin,
+      );
+      return;
+    }
 
     // Route-specific origin rules
     if (pathname === '/pair' && req.method === 'GET') {
@@ -479,14 +517,16 @@ export function createBridgeServer(options: {
 }
 
 export async function probeExistingBridge(host: string, port: number, token: string): Promise<boolean> {
+  const challenge = crypto.randomBytes(16).toString('hex');
+  const expectedProof = computeIdentifyProof(token, challenge);
+
   return new Promise((resolve) => {
     const req = http.request(
       {
         host,
         port,
-        path: '/health',
+        path: `/identify?challenge=${encodeURIComponent(challenge)}`,
         method: 'GET',
-        headers: { 'X-Pin-Token': token },
         timeout: 1500,
       },
       (res) => {
@@ -501,8 +541,15 @@ export async function probeExistingBridge(host: string, port: number, token: str
             const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
               ok?: boolean;
               service?: string;
+              proof?: string;
             };
-            resolve(Boolean(parsed.ok && parsed.service === 'pin-to-prompt-mcp'));
+            if (!parsed.ok || parsed.service !== 'pin-to-prompt-mcp' || typeof parsed.proof !== 'string') {
+              resolve(false);
+              return;
+            }
+            const a = Buffer.from(expectedProof, 'utf8');
+            const b = Buffer.from(parsed.proof, 'utf8');
+            resolve(a.length === b.length && crypto.timingSafeEqual(a, b));
           } catch {
             resolve(false);
           }
@@ -524,6 +571,12 @@ export async function requestPairNonceFromRunningBridge(
   port: number,
   token: string,
 ): Promise<{ ok: true; nonce: string; pairUrl: string; expiresInMs: number } | { ok: false }> {
+  // Never transmit X-Pin-Token until the listener cryptographically proves it holds the user's token
+  const verified = await probeExistingBridge(host, port, token);
+  if (!verified) {
+    return { ok: false };
+  }
+
   return new Promise((resolve) => {
     const req = http.request(
       {

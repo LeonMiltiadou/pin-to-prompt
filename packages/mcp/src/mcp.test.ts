@@ -1,12 +1,18 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { startBridge, type BridgeHandle } from './bridge.js';
+import {
+  probeExistingBridge,
+  requestPairNonceFromRunningBridge,
+  startBridge,
+  type BridgeHandle,
+} from './bridge.js';
 import { loadOrCreateConfig, verifyToken } from './config.js';
 import { PairingManager } from './pairing.js';
 import { createToolHandlers } from './server.js';
@@ -258,6 +264,52 @@ describe('HTTP bridge auth, CORS, and multi-instance safety', () => {
     const afterResolveJson = (await afterResolveRes.json()) as { ok: boolean; pins: Array<{ status: string }> };
     expect(afterResolveJson.pins).toHaveLength(2);
     expect(afterResolveJson.pins.every((p) => p.status === 'resolved')).toBe(true);
+  });
+
+  it('returns 400 for malformed // request targets without crashing and never sends X-Pin-Token to impostor listeners', async () => {
+    const dir = makeTempDir();
+    const { config } = loadOrCreateConfig(dir);
+    const store = new PinStore(dir);
+    const bridge = await startBridge({ store, token: config.token, port: 0 });
+    activeBridges.push(bridge);
+
+    // Raw HTTP request with malformed authority target `//%zz` must return 400 cleanly
+    const malformedStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: bridge.port, path: '//%zz', method: 'GET' }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(malformedStatus).toBe(400);
+
+    // Bridge stays healthy after malformed request
+    expect(await probeExistingBridge('127.0.0.1', bridge.port, config.token)).toBe(true);
+
+    // Impostor server on a different port must NEVER receive X-Pin-Token from probe or pair nonce request
+    const receivedHeaders: Array<http.IncomingHttpHeaders> = [];
+    const impostor = http.createServer((req, res) => {
+      receivedHeaders.push({ ...req.headers });
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ ok: true, service: 'pin-to-prompt-mcp', proof: 'forged' }));
+    });
+    await new Promise<void>((resolve) => impostor.listen(0, '127.0.0.1', () => resolve()));
+    const impostorPort = (impostor.address() as { port: number }).port;
+
+    try {
+      expect(await probeExistingBridge('127.0.0.1', impostorPort, config.token)).toBe(false);
+      const pairRes = await requestPairNonceFromRunningBridge('127.0.0.1', impostorPort, config.token);
+      expect(pairRes.ok).toBe(false);
+      expect(receivedHeaders.length).toBeGreaterThanOrEqual(2);
+      for (const headers of receivedHeaders) {
+        expect(headers['x-pin-token']).toBeUndefined();
+        expect(headers.authorization).toBeUndefined();
+      }
+    } finally {
+      await new Promise<void>((resolve) => impostor.close(() => resolve()));
+    }
   });
 });
 

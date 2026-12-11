@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_PORT } from './config.js';
 
 export type AgentId =
   | 'claude-code'
@@ -68,6 +69,7 @@ export interface ConfigureAgentsOptions {
   env?: NodeJS.ProcessEnv;
   local?: boolean;
   cliPath?: string;
+  port?: number;
   dryRun?: boolean;
   only?: string[];
   commandExists?: (cmd: string) => boolean;
@@ -122,8 +124,23 @@ export function getClaudeDesktopConfigPath(
 function writeFileAtomic(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
+  let existingMode: number | null = null;
+  if (fs.existsSync(filePath)) {
+    try {
+      existingMode = fs.statSync(filePath).mode & 0o777;
+    } catch {
+      existingMode = null;
+    }
+  }
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmpPath, content, 'utf8');
+  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  if (existingMode !== null) {
+    try {
+      fs.chmodSync(tmpPath, existingMode);
+    } catch {
+      // Ignore chmod failures on non-POSIX filesystems
+    }
+  }
   fs.renameSync(tmpPath, filePath);
 }
 
@@ -163,7 +180,17 @@ function upsertJsonMcpConfig(
   const existingServers = isPlainObject(root.mcpServers) ? { ...root.mcpServers } : {};
   const currentEntry = existingServers['pin-to-prompt'];
 
-  const desiredEntry: Record<string, unknown> = includeStdioType
+  // Leave non-stdio transport entries (e.g. remote Streamable HTTP URLs) untouched
+  if (isPlainObject(currentEntry)) {
+    const hasRemoteUrl = typeof currentEntry.url === 'string' && currentEntry.url.trim().length > 0;
+    const isNonStdioType =
+      typeof currentEntry.type === 'string' && currentEntry.type.trim().toLowerCase() !== 'stdio';
+    if (hasRemoteUrl || isNonStdioType) {
+      return 'already-configured';
+    }
+  }
+
+  const desiredLauncher: Record<string, unknown> = includeStdioType
     ? { type: 'stdio', command: spec.command, args: [...spec.args] }
     : { command: spec.command, args: [...spec.args] };
 
@@ -180,7 +207,10 @@ function upsertJsonMcpConfig(
     return 'would-configure';
   }
 
-  existingServers['pin-to-prompt'] = desiredEntry;
+  // Merge onto existing compatible stdio entry so user fields like `env` are preserved
+  existingServers['pin-to-prompt'] = isPlainObject(currentEntry)
+    ? { ...currentEntry, ...desiredLauncher }
+    : desiredLauncher;
   const nextRoot = {
     ...root,
     mcpServers: existingServers,
@@ -190,15 +220,100 @@ function upsertJsonMcpConfig(
   return 'configured';
 }
 
-const CODEX_SECTION_HEADER_RE = /^\s*\[mcp_servers\.(?:pin-to-prompt|"pin-to-prompt"|'pin-to-prompt')\]\s*(?:#.*)?$/;
+const CODEX_SECTION_HEADER_RE =
+  /^\s*\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:pin-to-prompt|"pin-to-prompt"|'pin-to-prompt')\s*\]\s*(?:#.*)?$/;
 const ANY_TOML_SECTION_RE = /^\s*\[/;
+const TOML_KEY_RE = /^\s*([A-Za-z0-9_-]+|"[^"]+"|'[^']+')\s*=\s*(.*)$/;
+
+function stripTomlInlineComment(value: string): string {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inDouble && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+    } else if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+    } else if (!inDouble && !inSingle && ch === '#') {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquoteTomlKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseTomlStringValue(raw: string): string | null {
+  const clean = stripTomlInlineComment(raw);
+  if (clean.startsWith('"') && clean.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(clean);
+      return typeof parsed === 'string' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (clean.startsWith("'") && clean.endsWith("'")) {
+    return clean.slice(1, -1);
+  }
+  return null;
+}
+
+function parseTomlStringArray(raw: string): string[] | null {
+  const clean = stripTomlInlineComment(raw);
+  if (!clean.startsWith('[') || !clean.endsWith(']')) return null;
+  try {
+    // Allow trailing commas common in TOML arrays
+    const normalized = clean.replace(/,\s*\]$/, ']');
+    const parsed = JSON.parse(normalized);
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) {
+      return parsed;
+    }
+  } catch {
+    // Fallback for single-quoted literal strings inside TOML arrays
+    const inner = clean.slice(1, -1).trim();
+    if (!inner) return [];
+    const items: string[] = [];
+    const tokenRe = /\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:,|$)/gy;
+    let lastIndex = 0;
+    while (lastIndex < inner.length) {
+      tokenRe.lastIndex = lastIndex;
+      const m = tokenRe.exec(inner);
+      if (!m) return null;
+      if (m[1] !== undefined) {
+        items.push(JSON.parse(`"${m[1]}"`) as string);
+      } else {
+        items.push(m[2]);
+      }
+      lastIndex = tokenRe.lastIndex;
+    }
+    return items;
+  }
+  return null;
+}
 
 export function upsertCodexTomlText(existingText: string, spec: ServerEntrySpec): { text: string; changed: boolean } {
-  const renderedBlock = [
-    '[mcp_servers.pin-to-prompt]',
-    `command = ${JSON.stringify(spec.command)}`,
-    `args = [${spec.args.map((arg) => JSON.stringify(arg)).join(', ')}]`,
-  ];
+  const commandLine = `command = ${JSON.stringify(spec.command)}`;
+  const argsLine = `args = [${spec.args.map((arg) => JSON.stringify(arg)).join(', ')}]`;
+  const renderedBlock = ['[mcp_servers.pin-to-prompt]', commandLine, argsLine];
 
   const normalized = existingText.replace(/\r\n/g, '\n');
   const lines = normalized.length > 0 ? normalized.split('\n') : [];
@@ -216,12 +331,82 @@ export function upsertCodexTomlText(existingText: string, spec: ServerEntrySpec)
       endIdx += 1;
     }
 
-    // Preserve a single blank line before the following section if one existed
-    const hasTrailingBlankBeforeNextSection =
-      endIdx < lines.length && endIdx > headerIdx + 1 && lines[endIdx - 1].trim() === '';
+    const sectionLines = lines.slice(headerIdx + 1, endIdx);
 
-    const replacement = hasTrailingBlankBeforeNextSection ? [...renderedBlock, ''] : renderedBlock;
-    nextLines = [...lines.slice(0, headerIdx), ...replacement, ...lines.slice(endIdx)];
+    // Inspect existing keys inside this table while preserving comments and extra fields (e.g. startup_timeout_sec)
+    let hasUrl = false;
+    let commandSpan: { start: number; end: number; value: string | null } | null = null;
+    let argsSpan: { start: number; end: number; value: string[] | null } | null = null;
+
+    for (let i = 0; i < sectionLines.length; i += 1) {
+      const m = TOML_KEY_RE.exec(sectionLines[i]);
+      if (!m) continue;
+      const key = unquoteTomlKey(m[1]);
+      const rawVal = m[2];
+
+      if (key === 'url') {
+        hasUrl = true;
+      } else if (key === 'command') {
+        commandSpan = { start: i, end: i, value: parseTomlStringValue(rawVal) };
+      } else if (key === 'args') {
+        let combined = stripTomlInlineComment(rawVal);
+        let spanEnd = i;
+        while (combined.startsWith('[') && !combined.endsWith(']') && spanEnd + 1 < sectionLines.length) {
+          spanEnd += 1;
+          combined += ' ' + stripTomlInlineComment(sectionLines[spanEnd]);
+        }
+        argsSpan = { start: i, end: spanEnd, value: parseTomlStringArray(combined) };
+        i = spanEnd;
+      }
+    }
+
+    // Leave remote/HTTP Codex server entries untouched
+    if (hasUrl) {
+      return {
+        text: existingText,
+        changed: false,
+      };
+    }
+
+    const commandMatches = commandSpan !== null && commandSpan.value === spec.command;
+    const argsMatches = argsSpan !== null && arraysEqual(argsSpan.value, spec.args);
+    if (commandMatches && argsMatches) {
+      return {
+        text: existingText,
+        changed: false,
+      };
+    }
+
+    const updatedSection: string[] = [];
+    for (let i = 0; i < sectionLines.length; i += 1) {
+      if (commandSpan && i >= commandSpan.start && i <= commandSpan.end) {
+        if (i === commandSpan.start) {
+          updatedSection.push(commandLine);
+        }
+        continue;
+      }
+      if (argsSpan && i >= argsSpan.start && i <= argsSpan.end) {
+        if (i === argsSpan.start) {
+          updatedSection.push(argsLine);
+        }
+        continue;
+      }
+      updatedSection.push(sectionLines[i]);
+    }
+
+    // Insert missing launcher fields before trailing blank lines
+    let insertAt = updatedSection.length;
+    while (insertAt > 0 && updatedSection[insertAt - 1].trim() === '') {
+      insertAt -= 1;
+    }
+    const missing: string[] = [];
+    if (!commandSpan) missing.push(commandLine);
+    if (!argsSpan) missing.push(argsLine);
+    if (missing.length > 0) {
+      updatedSection.splice(insertAt, 0, ...missing);
+    }
+
+    nextLines = [...lines.slice(0, headerIdx + 1), ...updatedSection, ...lines.slice(endIdx)];
   } else {
     if (lines.length === 0) {
       nextLines = [...renderedBlock];
@@ -273,14 +458,19 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
   const commandExists = options.commandExists ?? defaultCommandExists;
   const onlySet = options.only && options.only.length > 0 ? new Set(parseOnlyAgents(options.only)) : null;
 
+  const portArgs =
+    typeof options.port === 'number' && options.port !== DEFAULT_PORT
+      ? ['--port', String(options.port)]
+      : [];
+
   const spec: ServerEntrySpec = options.local
     ? {
         command: 'node',
-        args: [path.resolve(options.cliPath || path.join(import.meta.dirname, 'cli.js'))],
+        args: [path.resolve(options.cliPath || path.join(import.meta.dirname, 'cli.js')), ...portArgs],
       }
     : {
         command: 'npx',
-        args: ['-y', 'pin-to-prompt-mcp'],
+        args: ['-y', 'pin-to-prompt-mcp', ...portArgs],
       };
 
   const claudeCodePath = path.join(homeDir, '.claude.json');
