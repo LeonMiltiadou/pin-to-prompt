@@ -2,6 +2,8 @@
 
 Zero-install, 100% client-side screenshot annotator that generates paired visual feedback and structured prompts for AI coding agents (Claude Code, Codex, Cursor, ChatGPT) and issue trackers.
 
+**Try it live:** https://pin-to-prompt.vercel.app
+
 ## Features
 
 - **Instant import:** Press `Cmd+V` / `Ctrl+V` anywhere, drag-and-drop, or upload a screenshot. Nothing ever leaves your browser.
