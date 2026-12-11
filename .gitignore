@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+*.webm
+*.mp4
+screenshot-*.png
+.video-tmp/
