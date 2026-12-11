@@ -1,0 +1,1025 @@
+import type {
+  BridgeConnectionState,
+  BridgeHealthResult,
+  ComponentHint,
+  ConsoleErrorEntry,
+  ContentMessage,
+  LocalPin,
+  RedactionBox,
+} from '../shared/types';
+import { extractElementContext, formatElementPill, formatStandalonePrompt } from './domContext';
+import { OVERLAY_CSS } from './styles';
+
+interface PinWithElement extends LocalPin {
+  domElement: Element | null;
+  isNew?: boolean;
+}
+
+interface OverlayWindow extends Window {
+  __pinToPromptController?: PinToPromptOverlay;
+}
+
+const HOST_ID = 'pin-to-prompt-root';
+
+function queryMainBridgeComponent(el: Element): ComponentHint {
+  try {
+    el.setAttribute('data-ptp-inspect', '1');
+    el.removeAttribute('data-ptp-inspect-result');
+    window.dispatchEvent(new Event('pin-to-prompt:inspect'));
+    const raw = el.getAttribute('data-ptp-inspect-result');
+    el.removeAttribute('data-ptp-inspect');
+    el.removeAttribute('data-ptp-inspect-result');
+    if (raw) {
+      return JSON.parse(raw) as ComponentHint;
+    }
+  } catch {
+    el.removeAttribute('data-ptp-inspect');
+    el.removeAttribute('data-ptp-inspect-result');
+  }
+  return {};
+}
+
+function queryMainBridgeErrors(): ConsoleErrorEntry[] {
+  try {
+    document.documentElement.removeAttribute('data-ptp-errors');
+    window.dispatchEvent(new Event('pin-to-prompt:get-errors'));
+    const raw = document.documentElement.getAttribute('data-ptp-errors');
+    document.documentElement.removeAttribute('data-ptp-errors');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as ConsoleErrorEntry[];
+    }
+  } catch {
+    document.documentElement.removeAttribute('data-ptp-errors');
+  }
+  return [];
+}
+
+class PinToPromptOverlay {
+  private active = false;
+  private blurMode = false;
+  private bridgeState: BridgeConnectionState = 'offline';
+  private pins: PinWithElement[] = [];
+  private redactions: RedactionBox[] = [];
+  private activePinId: string | null = null;
+  private hoveredEl: Element | null = null;
+  private hoverRaf: number | null = null;
+  private syncTimer: number | null = null;
+  private toastTimer: number | null = null;
+  private sentToBridge = false;
+  private isSending = false;
+
+  // Blur drag state
+  private redactStart: { x: number; y: number } | null = null;
+
+  // Dock drag state
+  private dockDrag: { offsetX: number; offsetY: number } | null = null;
+  private dockCustomPos: { left: number; top: number } | null = null;
+
+  // Shadow DOM nodes
+  private host: HTMLDivElement | null = null;
+  private shadow: ShadowRoot | null = null;
+  private layer!: HTMLDivElement;
+  private hoverBox!: HTMLDivElement;
+  private hoverPill!: HTMLDivElement;
+  private redactLayer!: HTMLDivElement;
+  private redactPreview!: HTMLDivElement;
+  private pinsLayer!: HTMLDivElement;
+  private popover!: HTMLDivElement;
+  private popoverNum!: HTMLSpanElement;
+  private popoverTag!: HTMLSpanElement;
+  private popoverDeleteBtn!: HTMLButtonElement;
+  private noteInput!: HTMLTextAreaElement;
+  private resolutionBanner!: HTMLDivElement;
+  private popoverSaveBtn!: HTMLButtonElement;
+  private dock!: HTMLDivElement;
+  private statusDot!: HTMLSpanElement;
+  private pinCountLabel!: HTMLSpanElement;
+  private blurBtn!: HTMLButtonElement;
+  private sendBtn!: HTMLButtonElement;
+  private copyBtn!: HTMLButtonElement;
+  private clearBtn!: HTMLButtonElement;
+  private doneBtn!: HTMLButtonElement;
+  private toastEl!: HTMLDivElement;
+
+  constructor() {
+    chrome.runtime.onMessage.addListener((msg: ContentMessage, _sender, sendResponse) => {
+      if (msg.type === 'TOGGLE_PIN_MODE') {
+        const next = typeof msg.force === 'boolean' ? msg.force : !this.active;
+        if (next) this.activate();
+        else this.deactivate();
+        sendResponse({ active: this.active, pinCount: this.pins.length });
+        return true;
+      }
+      if (msg.type === 'GET_PIN_MODE_STATE') {
+        sendResponse({ active: this.active, pinCount: this.pins.length });
+        return true;
+      }
+      if (msg.type === 'HIDE_FOR_CAPTURE') {
+        if (this.host) {
+          this.host.style.visibility = 'hidden';
+        }
+        requestAnimationFrame(() => sendResponse({ ok: true }));
+        return true;
+      }
+      if (msg.type === 'SHOW_AFTER_CAPTURE') {
+        if (this.host) {
+          this.host.style.visibility = 'visible';
+        }
+        sendResponse({ ok: true });
+        return true;
+      }
+      return false;
+    });
+  }
+
+  private ensureDom(): void {
+    if (this.host && document.contains(this.host)) return;
+
+    this.host = document.createElement('div');
+    this.host.id = HOST_ID;
+    this.shadow = this.host.attachShadow({ mode: 'open' });
+
+    const style = document.createElement('style');
+    style.textContent = OVERLAY_CSS;
+    this.shadow.appendChild(style);
+
+    this.layer = document.createElement('div');
+    this.layer.className = 'ptp-layer';
+
+    this.hoverBox = document.createElement('div');
+    this.hoverBox.className = 'ptp-hover-box';
+
+    this.hoverPill = document.createElement('div');
+    this.hoverPill.className = 'ptp-hover-pill';
+
+    this.redactLayer = document.createElement('div');
+    this.redactPreview = document.createElement('div');
+    this.redactPreview.className = 'ptp-redact-preview';
+
+    this.pinsLayer = document.createElement('div');
+
+    // Compact inline note popover
+    this.popover = document.createElement('div');
+    this.popover.className = 'ptp-popover';
+    this.popover.innerHTML = `
+      <div class="ptp-popover-head">
+        <div class="ptp-popover-meta">
+          <span class="ptp-popover-num">1</span>
+          <span class="ptp-popover-tag"></span>
+        </div>
+        <button type="button" class="ptp-icon-btn is-danger" title="Delete pin" aria-label="Delete pin">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+        </button>
+      </div>
+      <textarea class="ptp-note-input" placeholder="Describe what to change..."></textarea>
+      <div class="ptp-resolution-banner" style="display:none"></div>
+      <div class="ptp-popover-foot">
+        <span class="ptp-hint">Enter to save · Esc to cancel</span>
+        <button type="button" class="ptp-save-btn">Save</button>
+      </div>
+    `;
+
+    this.popoverNum = this.popover.querySelector('.ptp-popover-num')!;
+    this.popoverTag = this.popover.querySelector('.ptp-popover-tag')!;
+    this.popoverDeleteBtn = this.popover.querySelector('.ptp-icon-btn')!;
+    this.noteInput = this.popover.querySelector('.ptp-note-input')!;
+    this.resolutionBanner = this.popover.querySelector('.ptp-resolution-banner')!;
+    this.popoverSaveBtn = this.popover.querySelector('.ptp-save-btn')!;
+
+    this.popoverDeleteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.activePinId) {
+        this.deletePin(this.activePinId);
+      }
+    });
+
+    this.popoverSaveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.commitActivePopover(false);
+    });
+
+    this.noteInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        this.commitActivePopover(false);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.cancelActivePopover();
+      }
+    });
+
+    // Floating bottom-right dock
+    this.dock = document.createElement('div');
+    this.dock.className = 'ptp-dock';
+    this.dock.innerHTML = `
+      <div class="ptp-drag-handle" title="Drag toolbar">
+        <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
+      </div>
+      <div class="ptp-status-pill" title="Local MCP bridge status">
+        <span class="ptp-dot"></span>
+        <span class="ptp-count">0 pins</span>
+      </div>
+      <div class="ptp-divider"></div>
+      <button type="button" class="ptp-dock-btn is-icon ptp-blur-btn" title="Blur sensitive area" aria-label="Blur sensitive area">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+      </button>
+      <button type="button" class="ptp-dock-btn is-primary ptp-send-btn" disabled>Send to Agent</button>
+      <button type="button" class="ptp-dock-btn ptp-copy-btn" disabled>Copy</button>
+      <button type="button" class="ptp-dock-btn is-icon ptp-clear-btn" title="Clear pins" aria-label="Clear pins" disabled>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+      </button>
+      <button type="button" class="ptp-dock-btn ptp-done-btn">Done</button>
+    `;
+
+    this.statusDot = this.dock.querySelector('.ptp-dot')!;
+    this.pinCountLabel = this.dock.querySelector('.ptp-count')!;
+    this.blurBtn = this.dock.querySelector('.ptp-blur-btn')!;
+    this.sendBtn = this.dock.querySelector('.ptp-send-btn')!;
+    this.copyBtn = this.dock.querySelector('.ptp-copy-btn')!;
+    this.clearBtn = this.dock.querySelector('.ptp-clear-btn')!;
+    this.doneBtn = this.dock.querySelector('.ptp-done-btn')!;
+
+    const dragHandle = this.dock.querySelector('.ptp-drag-handle') as HTMLDivElement;
+    dragHandle.addEventListener('mousedown', this.onDockDragStart);
+
+    this.blurBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleBlurMode();
+    });
+    this.sendBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.handleSendToAgent();
+    });
+    this.copyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.handleCopyPrompt();
+    });
+    this.clearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.clearAll();
+    });
+    this.doneBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.deactivate();
+    });
+
+    this.toastEl = document.createElement('div');
+    this.toastEl.className = 'ptp-toast';
+
+    this.layer.append(
+      this.hoverBox,
+      this.hoverPill,
+      this.redactLayer,
+      this.redactPreview,
+      this.pinsLayer,
+      this.popover,
+      this.dock,
+      this.toastEl,
+    );
+    this.shadow.appendChild(this.layer);
+    document.documentElement.appendChild(this.host);
+  }
+
+  public activate(): void {
+    if (this.active) return;
+    this.active = true;
+    this.blurMode = false;
+    this.ensureDom();
+    if (this.host) {
+      this.host.style.display = 'block';
+      this.host.style.visibility = 'visible';
+    }
+
+    document.addEventListener('mousemove', this.onMouseMove, true);
+    document.addEventListener('mousedown', this.onMouseDown, true);
+    document.addEventListener('mouseup', this.onMouseUp, true);
+    document.addEventListener('click', this.onClick, true);
+    document.addEventListener('keydown', this.onKeyDown, true);
+    window.addEventListener('scroll', this.onViewportChange, true);
+    window.addEventListener('resize', this.onViewportChange, true);
+
+    this.updateDockState();
+    this.renderPins();
+    this.renderRedactions();
+    void this.refreshBridgeHealth();
+
+    if (this.syncTimer !== null) window.clearInterval(this.syncTimer);
+    this.syncTimer = window.setInterval(() => {
+      void this.refreshBridgeHealth();
+      if (this.sentToBridge && this.pins.length > 0) {
+        void this.syncResolvedFromBridge();
+      }
+    }, 4000);
+  }
+
+  public deactivate(): void {
+    if (!this.active) return;
+    this.active = false;
+    this.blurMode = false;
+    this.closePopover();
+    this.hideHover();
+    this.redactStart = null;
+    this.redactPreview.style.display = 'none';
+
+    document.removeEventListener('mousemove', this.onMouseMove, true);
+    document.removeEventListener('mousedown', this.onMouseDown, true);
+    document.removeEventListener('mouseup', this.onMouseUp, true);
+    document.removeEventListener('click', this.onClick, true);
+    document.removeEventListener('keydown', this.onKeyDown, true);
+    window.removeEventListener('scroll', this.onViewportChange, true);
+    window.removeEventListener('resize', this.onViewportChange, true);
+    document.documentElement.style.cursor = '';
+
+    if (this.syncTimer !== null) {
+      window.clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+
+    if (this.host) {
+      this.host.style.display = 'none';
+    }
+  }
+
+  private isEventInsideOverlay(event: Event): boolean {
+    if (!this.host) return false;
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    return path.includes(this.host);
+  }
+
+  private toggleBlurMode(): void {
+    this.blurMode = !this.blurMode;
+    if (this.blurMode) {
+      this.commitActivePopover(true);
+      this.hideHover();
+      document.documentElement.style.cursor = 'crosshair';
+      this.showToast('Drag over sensitive areas to blur before capture');
+    } else {
+      document.documentElement.style.cursor = '';
+      this.redactStart = null;
+      this.redactPreview.style.display = 'none';
+    }
+    this.updateDockState();
+  }
+
+  private onMouseMove = (event: MouseEvent): void => {
+    if (!this.active) return;
+
+    if (this.dockDrag) {
+      this.moveDock(event.clientX, event.clientY);
+      return;
+    }
+
+    if (this.redactStart) {
+      this.updateRedactPreview(event.clientX, event.clientY);
+      return;
+    }
+
+    if (this.blurMode || this.activePinId || this.isEventInsideOverlay(event)) {
+      this.hideHover();
+      return;
+    }
+
+    const clientX = event.clientX;
+    const clientY = event.clientY;
+    if (this.hoverRaf !== null) return;
+    this.hoverRaf = requestAnimationFrame(() => {
+      this.hoverRaf = null;
+      if (!this.active || this.blurMode || this.activePinId) return;
+      const target = this.pickTargetElement(clientX, clientY);
+      if (!target) {
+        this.hideHover();
+        return;
+      }
+      this.hoveredEl = target;
+      this.renderHover(target);
+    });
+  };
+
+  private onMouseDown = (event: MouseEvent): void => {
+    if (!this.active) return;
+    if (this.isEventInsideOverlay(event)) return;
+    if (event.button !== 0) return;
+
+    // Prevent host buttons/inputs from stealing focus when dropping a pin
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (!this.blurMode) return;
+    this.redactStart = { x: event.clientX, y: event.clientY };
+    this.updateRedactPreview(event.clientX, event.clientY);
+  };
+
+  private onMouseUp = (event: MouseEvent): void => {
+    if (this.dockDrag) {
+      this.dockDrag = null;
+      return;
+    }
+    if (!this.active || !this.redactStart) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    const start = this.redactStart;
+    this.redactStart = null;
+    this.redactPreview.style.display = 'none';
+
+    const x = Math.min(start.x, event.clientX);
+    const y = Math.min(start.y, event.clientY);
+    const width = Math.abs(event.clientX - start.x);
+    const height = Math.abs(event.clientY - start.y);
+
+    if (width >= 10 && height >= 10) {
+      this.redactions.push({
+        id: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.round(width),
+        height: Math.round(height),
+      });
+      this.renderRedactions();
+      this.updateDockState();
+    }
+  };
+
+  private onClick = (event: MouseEvent): void => {
+    if (!this.active) return;
+    if (this.isEventInsideOverlay(event)) return;
+    if (event.button !== 0) return;
+    // Ignore synthetic keyboard-triggered clicks (e.g. Space/Enter on a focused button)
+    if (!event.isTrusted || (event.clientX === 0 && event.clientY === 0)) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (this.blurMode) {
+      return;
+    }
+
+    // If a popover is open, clicking outside closes/commits it without dropping an accidental pin
+    if (this.activePinId) {
+      this.commitActivePopover(true);
+      return;
+    }
+
+    const target = this.pickTargetElement(event.clientX, event.clientY);
+    if (!target) return;
+
+    this.dropPin(target, event.clientX, event.clientY);
+  };
+
+  private onKeyDown = (event: KeyboardEvent): void => {
+    if (!this.active) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.activePinId) {
+        this.cancelActivePopover();
+      } else if (this.blurMode) {
+        this.toggleBlurMode();
+      } else {
+        this.deactivate();
+      }
+    }
+  };
+
+  private onViewportChange = (): void => {
+    if (!this.active) return;
+    this.recomputePinPositions();
+    this.renderPins();
+    if (this.activePinId) {
+      const pin = this.pins.find((p) => p.id === this.activePinId);
+      if (pin) this.positionPopover(pin);
+    }
+    if (this.hoveredEl && !this.activePinId && !this.blurMode) {
+      this.renderHover(this.hoveredEl);
+    }
+  };
+
+  private onDockDragStart = (event: MouseEvent): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = this.dock.getBoundingClientRect();
+    this.dockDrag = {
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+    };
+  };
+
+  private moveDock(clientX: number, clientY: number): void {
+    if (!this.dockDrag) return;
+    const rect = this.dock.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    const left = Math.min(maxLeft, Math.max(8, clientX - this.dockDrag.offsetX));
+    const top = Math.min(maxTop, Math.max(8, clientY - this.dockDrag.offsetY));
+    this.dockCustomPos = { left, top };
+    this.dock.style.left = `${left}px`;
+    this.dock.style.top = `${top}px`;
+    this.dock.style.right = 'auto';
+    this.dock.style.bottom = 'auto';
+  }
+
+  private pickTargetElement(x: number, y: number): Element | null {
+    const el = document.elementFromPoint(x, y);
+    if (!el || el === this.host || el === document.documentElement || el === document.body) {
+      return null;
+    }
+    return el;
+  }
+
+  private renderHover(el: Element): void {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      this.hideHover();
+      return;
+    }
+
+    this.hoverBox.style.display = 'block';
+    this.hoverBox.style.left = `${rect.left}px`;
+    this.hoverBox.style.top = `${rect.top}px`;
+    this.hoverBox.style.width = `${rect.width}px`;
+    this.hoverBox.style.height = `${rect.height}px`;
+
+    const hint = queryMainBridgeComponent(el);
+    this.hoverPill.textContent = formatElementPill(el, hint.componentName);
+    this.hoverPill.style.display = 'block';
+
+    const pillTop = rect.top >= 30 ? rect.top - 26 : Math.min(window.innerHeight - 28, rect.bottom + 6);
+    const pillLeft = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 260));
+    this.hoverPill.style.left = `${pillLeft}px`;
+    this.hoverPill.style.top = `${pillTop}px`;
+  }
+
+  private hideHover(): void {
+    this.hoveredEl = null;
+    if (this.hoverBox) this.hoverBox.style.display = 'none';
+    if (this.hoverPill) this.hoverPill.style.display = 'none';
+  }
+
+  private updateRedactPreview(curX: number, curY: number): void {
+    if (!this.redactStart) return;
+    const x = Math.min(this.redactStart.x, curX);
+    const y = Math.min(this.redactStart.y, curY);
+    const w = Math.abs(curX - this.redactStart.x);
+    const h = Math.abs(curY - this.redactStart.y);
+    this.redactPreview.style.display = 'block';
+    this.redactPreview.style.left = `${x}px`;
+    this.redactPreview.style.top = `${y}px`;
+    this.redactPreview.style.width = `${w}px`;
+    this.redactPreview.style.height = `${h}px`;
+  }
+
+  private dropPin(el: Element, clientX: number, clientY: number): void {
+    this.hideHover();
+    const rect = el.getBoundingClientRect();
+    const hint = queryMainBridgeComponent(el);
+    const context = extractElementContext(el, hint);
+    const relX = rect.width > 0 ? Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)) : 0.5;
+    const relY = rect.height > 0 ? Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)) : 0.5;
+
+    const pin: PinWithElement = {
+      id: `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      number: this.pins.length + 1,
+      note: '',
+      x: Math.round(clientX),
+      y: Math.round(clientY),
+      relX,
+      relY,
+      status: 'open',
+      element: context,
+      domElement: el,
+      isNew: true,
+    };
+
+    this.pins.push(pin);
+    this.renderPins();
+    this.openPopover(pin.id);
+    this.updateDockState();
+  }
+
+  private openPopover(pinId: string): void {
+    const pin = this.pins.find((p) => p.id === pinId);
+    if (!pin) return;
+
+    this.activePinId = pin.id;
+    this.hideHover();
+
+    this.popoverNum.textContent = String(pin.number);
+    this.popoverNum.className = `ptp-popover-num${pin.status === 'resolved' ? ' is-resolved' : ''}`;
+    const label = pin.element.componentName
+      ? `${pin.element.componentName} · ${pin.element.tag}`
+      : pin.element.selector;
+    this.popoverTag.textContent = label;
+    this.noteInput.value = pin.note;
+
+    if (pin.status === 'resolved') {
+      this.resolutionBanner.style.display = 'block';
+      this.resolutionBanner.textContent = pin.resolution ? `Resolved: ${pin.resolution}` : 'Resolved by agent';
+    } else {
+      this.resolutionBanner.style.display = 'none';
+    }
+
+    this.popover.style.display = 'block';
+    this.positionPopover(pin);
+    this.renderPins();
+
+    // Focus synchronously so fast typing immediately lands in the note input
+    this.noteInput.focus();
+    this.noteInput.setSelectionRange(this.noteInput.value.length, this.noteInput.value.length);
+  }
+
+  private positionPopover(pin: PinWithElement): void {
+    const popWidth = 296;
+    const popHeight = this.popover.offsetHeight || 168;
+    const margin = 14;
+
+    let left = pin.x + 20;
+    if (left + popWidth > window.innerWidth - margin) {
+      left = pin.x - popWidth - 20;
+    }
+    left = Math.min(Math.max(margin, left), window.innerWidth - popWidth - margin);
+
+    let top = pin.y - 24;
+    if (top + popHeight > window.innerHeight - margin) {
+      top = window.innerHeight - popHeight - margin;
+    }
+    top = Math.max(margin, top);
+
+    this.popover.style.left = `${Math.round(left)}px`;
+    this.popover.style.top = `${Math.round(top)}px`;
+  }
+
+  private commitActivePopover(deleteIfEmpty: boolean): void {
+    if (!this.activePinId) return;
+    const pin = this.pins.find((p) => p.id === this.activePinId);
+    if (!pin) {
+      this.closePopover();
+      return;
+    }
+
+    const trimmed = this.noteInput.value.trim();
+    if (!trimmed && (pin.isNew || deleteIfEmpty)) {
+      this.deletePin(pin.id);
+      return;
+    }
+
+    pin.note = trimmed;
+    pin.isNew = false;
+    this.closePopover();
+    this.renderPins();
+    this.updateDockState();
+  }
+
+  private cancelActivePopover(): void {
+    if (!this.activePinId) return;
+    const pin = this.pins.find((p) => p.id === this.activePinId);
+    if (pin && (pin.isNew || !pin.note.trim())) {
+      this.deletePin(pin.id);
+      return;
+    }
+    this.closePopover();
+    this.renderPins();
+  }
+
+  private closePopover(): void {
+    this.activePinId = null;
+    if (this.popover) {
+      this.popover.style.display = 'none';
+    }
+  }
+
+  private deletePin(pinId: string): void {
+    this.pins = this.pins.filter((p) => p.id !== pinId);
+    this.pins.forEach((p, idx) => {
+      p.number = idx + 1;
+    });
+    if (this.activePinId === pinId) {
+      this.closePopover();
+    }
+    this.renderPins();
+    this.updateDockState();
+  }
+
+  private clearAll(): void {
+    this.pins = [];
+    this.redactions = [];
+    this.sentToBridge = false;
+    this.closePopover();
+    this.renderPins();
+    this.renderRedactions();
+    this.updateDockState();
+    this.showToast('Cleared pins');
+  }
+
+  private recomputePinPositions(): void {
+    for (const pin of this.pins) {
+      if (pin.domElement && document.contains(pin.domElement)) {
+        const rect = pin.domElement.getBoundingClientRect();
+        pin.x = Math.round(rect.left + rect.width * pin.relX);
+        pin.y = Math.round(rect.top + rect.height * pin.relY);
+        pin.element.boundingBox = {
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        };
+      }
+    }
+  }
+
+  private renderPins(): void {
+    if (!this.pinsLayer) return;
+    this.pinsLayer.innerHTML = '';
+
+    for (const pin of this.pins) {
+      const box = pin.element.boundingBox;
+      if (box.width > 0 && box.height > 0) {
+        const ring = document.createElement('div');
+        ring.className = `ptp-pin-ring${pin.status === 'resolved' ? ' is-resolved' : ''}`;
+        ring.style.left = `${box.x}px`;
+        ring.style.top = `${box.y}px`;
+        ring.style.width = `${box.width}px`;
+        ring.style.height = `${box.height}px`;
+        this.pinsLayer.appendChild(ring);
+      }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ptp-pin${pin.id === this.activePinId ? ' is-active' : ''}${pin.status === 'resolved' ? ' is-resolved' : ''}`;
+      btn.style.left = `${pin.x}px`;
+      btn.style.top = `${pin.y}px`;
+      btn.textContent = pin.status === 'resolved' ? '✓' : String(pin.number);
+      btn.title = pin.note ? `#${pin.number}: ${pin.note}` : `Pin #${pin.number}`;
+      btn.setAttribute('data-pin-id', pin.id);
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.activePinId === pin.id) {
+          this.commitActivePopover(false);
+        } else {
+          if (this.activePinId) this.commitActivePopover(true);
+          this.openPopover(pin.id);
+        }
+      });
+      this.pinsLayer.appendChild(btn);
+    }
+  }
+
+  private renderRedactions(): void {
+    if (!this.redactLayer) return;
+    this.redactLayer.innerHTML = '';
+
+    for (const box of this.redactions) {
+      const el = document.createElement('div');
+      el.className = 'ptp-redact-box';
+      el.style.left = `${box.x}px`;
+      el.style.top = `${box.y}px`;
+      el.style.width = `${box.width}px`;
+      el.style.height = `${box.height}px`;
+
+      const label = document.createElement('span');
+      label.className = 'ptp-redact-label';
+      label.textContent = 'Blurred';
+      el.appendChild(label);
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'ptp-redact-remove';
+      rm.textContent = '×';
+      rm.title = 'Remove blur area';
+      rm.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.redactions = this.redactions.filter((r) => r.id !== box.id);
+        this.renderRedactions();
+        this.updateDockState();
+      });
+      el.appendChild(rm);
+
+      this.redactLayer.appendChild(el);
+    }
+  }
+
+  private updateDockState(): void {
+    if (!this.dock) return;
+    const savedPins = this.pins.filter((p) => !p.isNew || p.note.trim().length > 0);
+    const resolvedCount = savedPins.filter((p) => p.status === 'resolved').length;
+    const count = savedPins.length;
+
+    if (count > 0 && resolvedCount === count) {
+      this.pinCountLabel.textContent = `${count} resolved`;
+    } else if (resolvedCount > 0) {
+      this.pinCountLabel.textContent = `${count - resolvedCount} open · ${resolvedCount} done`;
+    } else {
+      this.pinCountLabel.textContent = `${count} ${count === 1 ? 'pin' : 'pins'}`;
+    }
+
+    this.statusDot.className = `ptp-dot${
+      this.bridgeState === 'connected'
+        ? ' is-connected'
+        : this.bridgeState === 'unauthorized'
+          ? ' is-unauthorized'
+          : ''
+    }`;
+
+    this.blurBtn.classList.toggle('is-active', this.blurMode);
+    this.copyBtn.disabled = count === 0;
+    this.clearBtn.disabled = count === 0 && this.redactions.length === 0;
+
+    if (!this.isSending) {
+      this.sendBtn.disabled = count === 0 || this.bridgeState !== 'connected';
+      this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
+      if (this.bridgeState === 'connected') {
+        this.sendBtn.title = 'Send pins + annotated screenshot to local MCP server';
+      } else if (this.bridgeState === 'unauthorized' || this.bridgeState === 'unconfigured') {
+        this.sendBtn.title = 'Add your pairing token in the Pin-to-Prompt extension popup to connect';
+      } else {
+        this.sendBtn.title = 'Local MCP server offline - use Copy or start pin-to-prompt-mcp';
+      }
+    }
+
+    if (this.dockCustomPos) {
+      this.dock.style.left = `${this.dockCustomPos.left}px`;
+      this.dock.style.top = `${this.dockCustomPos.top}px`;
+      this.dock.style.right = 'auto';
+      this.dock.style.bottom = 'auto';
+    }
+  }
+
+  private async refreshBridgeHealth(): Promise<void> {
+    try {
+      const res = (await chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' })) as BridgeHealthResult | undefined;
+      if (res?.status) {
+        this.bridgeState = res.status;
+        this.updateDockState();
+      }
+    } catch {
+      this.bridgeState = 'offline';
+      this.updateDockState();
+    }
+  }
+
+  private async syncResolvedFromBridge(): Promise<void> {
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'GET_BRIDGE_PINS',
+        url: window.location.href,
+      })) as { ok?: boolean; pins?: Array<{ id: string; status: 'open' | 'resolved'; resolution?: string }> } | undefined;
+      if (!res?.ok || !Array.isArray(res.pins)) return;
+
+      const byId = new Map(res.pins.map((p) => [p.id, p]));
+      let changed = false;
+      for (const localPin of this.pins) {
+        const remote = byId.get(localPin.id);
+        if (remote && (remote.status !== localPin.status || remote.resolution !== localPin.resolution)) {
+          localPin.status = remote.status;
+          localPin.resolution = remote.resolution;
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.renderPins();
+        this.updateDockState();
+      }
+    } catch {
+      // ignore background poll errors
+    }
+  }
+
+  private async handleSendToAgent(): Promise<void> {
+    if (this.activePinId) {
+      this.commitActivePopover(false);
+    }
+    this.recomputePinPositions();
+    if (this.pins.length === 0) return;
+
+    this.isSending = true;
+    this.sendBtn.disabled = true;
+    this.sendBtn.textContent = 'Sending...';
+
+    try {
+      const consoleErrors = queryMainBridgeErrors();
+
+      // Hide overlay cleanly before captureVisibleTab so dock/rings don't clutter the annotated PNG
+      if (this.host) {
+        this.host.style.visibility = 'hidden';
+      }
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40))),
+      );
+
+      let response: { ok?: boolean; count?: number; error?: string } | undefined;
+      try {
+        response = (await chrome.runtime.sendMessage({
+          type: 'SEND_PINS',
+          payload: {
+            url: window.location.href,
+            title: document.title,
+            viewport: {
+              width: window.innerWidth,
+              height: window.innerHeight,
+              dpr: window.devicePixelRatio || 1,
+            },
+            consoleErrors,
+            pins: this.pins.map((p) => ({
+              id: p.id,
+              number: p.number,
+              note: p.note,
+              x: p.x,
+              y: p.y,
+              element: p.element,
+            })),
+            redactions: this.redactions,
+          },
+        })) as { ok?: boolean; count?: number; error?: string } | undefined;
+      } finally {
+        if (this.host) {
+          this.host.style.visibility = 'visible';
+        }
+      }
+
+      if (response?.ok) {
+        this.sentToBridge = true;
+        this.sendBtn.classList.add('is-success');
+        this.sendBtn.textContent = 'Sent ✓';
+        this.showToast(`Sent ${response.count ?? this.pins.length} pins to agent. Ask it to "fix my pins".`);
+        window.setTimeout(() => {
+          this.sendBtn.classList.remove('is-success');
+          this.sendBtn.textContent = 'Send to Agent';
+          this.isSending = false;
+          this.updateDockState();
+        }, 1800);
+        return;
+      }
+
+      throw new Error(response?.error || 'Could not reach local MCP bridge');
+    } catch (err: unknown) {
+      this.isSending = false;
+      this.sendBtn.textContent = 'Send to Agent';
+      this.updateDockState();
+      const msg = err instanceof Error ? err.message : 'Failed to send pins';
+      this.showToast(msg);
+    }
+  }
+
+  private async handleCopyPrompt(): Promise<void> {
+    if (this.activePinId) {
+      this.commitActivePopover(false);
+    }
+    this.recomputePinPositions();
+    if (this.pins.length === 0) return;
+
+    const prompt = formatStandalonePrompt({
+      url: window.location.href,
+      title: document.title,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        dpr: window.devicePixelRatio || 1,
+      },
+      consoleErrors: queryMainBridgeErrors(),
+      pins: this.pins.map((p) => ({
+        number: p.number,
+        note: p.note,
+        element: p.element,
+      })),
+    });
+
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = prompt;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+
+    const prev = this.copyBtn.textContent;
+    this.copyBtn.textContent = 'Copied ✓';
+    this.showToast('Copied prompt with DOM context to clipboard');
+    window.setTimeout(() => {
+      this.copyBtn.textContent = prev || 'Copy';
+    }, 1500);
+  }
+
+  private showToast(message: string): void {
+    if (!this.toastEl) return;
+    this.toastEl.textContent = message;
+    this.toastEl.style.display = 'block';
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      this.toastEl.style.display = 'none';
+    }, 3200);
+  }
+}
+
+const win = window as OverlayWindow;
+if (!win.__pinToPromptController) {
+  win.__pinToPromptController = new PinToPromptOverlay();
+}

@@ -1,0 +1,314 @@
+import {
+  DEFAULT_BRIDGE_URL,
+  type BridgeHealthResult,
+  type ExtensionSettings,
+  type RuntimeMessage,
+  type SendPinsPayload,
+} from '../shared/types';
+import { compositeAnnotatedScreenshot } from './compositor';
+
+const STORAGE_KEY = 'pinToPromptSettings';
+
+function normalizeServerUrl(url: string | undefined): string {
+  const trimmed = (url || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_BRIDGE_URL;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+      return DEFAULT_BRIDGE_URL;
+    }
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return DEFAULT_BRIDGE_URL;
+  }
+}
+
+async function loadSettings(): Promise<ExtensionSettings> {
+  const result = await chrome.storage.local.get(STORAGE_KEY);
+  const stored = result[STORAGE_KEY] as Partial<ExtensionSettings> | undefined;
+  return {
+    serverUrl: normalizeServerUrl(stored?.serverUrl),
+    token: typeof stored?.token === 'string' ? stored.token.trim() : '',
+  };
+}
+
+async function saveSettings(settings: ExtensionSettings): Promise<ExtensionSettings> {
+  const normalized: ExtensionSettings = {
+    serverUrl: normalizeServerUrl(settings.serverUrl),
+    token: settings.token.trim(),
+  };
+  await chrome.storage.local.set({ [STORAGE_KEY]: normalized });
+  return normalized;
+}
+
+async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHealthResult> {
+  const settings = override
+    ? { serverUrl: normalizeServerUrl(override.serverUrl), token: override.token.trim() }
+    : await loadSettings();
+
+  if (!settings.token) {
+    return {
+      status: 'unconfigured',
+      serverUrl: settings.serverUrl,
+      openCount: 0,
+      resolvedCount: 0,
+      error: 'Paste your pairing token from `pin-to-prompt-mcp --setup`.',
+    };
+  }
+
+  try {
+    const res = await fetch(`${settings.serverUrl}/health`, {
+      method: 'GET',
+      headers: {
+        'X-Pin-Token': settings.token,
+      },
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        status: 'unauthorized',
+        serverUrl: settings.serverUrl,
+        openCount: 0,
+        resolvedCount: 0,
+        error: 'Token mismatch. Copy the token from `pin-to-prompt-mcp --print-token`.',
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        status: 'offline',
+        serverUrl: settings.serverUrl,
+        openCount: 0,
+        resolvedCount: 0,
+        error: `Bridge responded with HTTP ${res.status}`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      openCount?: number;
+      resolvedCount?: number;
+    };
+
+    return {
+      status: data.ok ? 'connected' : 'offline',
+      serverUrl: settings.serverUrl,
+      openCount: Number(data.openCount) || 0,
+      resolvedCount: Number(data.resolvedCount) || 0,
+    };
+  } catch {
+    return {
+      status: 'offline',
+      serverUrl: settings.serverUrl,
+      openCount: 0,
+      resolvedCount: 0,
+      error: 'Local MCP server is not running on this port.',
+    };
+  }
+}
+
+async function ensureInjected(tabId: number): Promise<void> {
+  // Inject main-world bridge first (component hints + console errors)
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      files: ['main-bridge.js'],
+    });
+  } catch {
+    // Some pages may restrict MAIN world; isolated overlay still works cleanly
+  }
+
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['content.js'],
+  });
+}
+
+async function togglePinModeOnTab(tabId: number): Promise<{ active: boolean; pinCount: number }> {
+  await ensureInjected(tabId);
+  const res = (await chrome.tabs.sendMessage(tabId, { type: 'TOGGLE_PIN_MODE' })) as
+    | { active: boolean; pinCount: number }
+    | undefined;
+  return res ?? { active: false, pinCount: 0 };
+}
+
+async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs[0] ?? null;
+}
+
+async function handleSendPins(
+  payload: SendPinsPayload,
+  tab: chrome.tabs.Tab | undefined,
+): Promise<{ ok: boolean; count?: number; captureId?: string; error?: string }> {
+  const settings = await loadSettings();
+  if (!settings.token) {
+    return { ok: false, error: 'Missing pairing token. Open the Pin-to-Prompt popup to connect.' };
+  }
+
+  let screenshotDataUrl: string | undefined;
+
+  if (tab?.windowId !== undefined) {
+    const rawDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    screenshotDataUrl = await compositeAnnotatedScreenshot(
+      rawDataUrl,
+      payload.viewport,
+      payload.pins.map((p) => ({
+        number: p.number,
+        x: p.x,
+        y: p.y,
+        boundingBox: p.element.boundingBox,
+      })),
+      payload.redactions || [],
+    );
+  }
+
+  const response = await fetch(`${settings.serverUrl}/pins`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Pin-Token': settings.token,
+    },
+    body: JSON.stringify({
+      url: payload.url,
+      title: payload.title,
+      viewport: payload.viewport,
+      consoleErrors: payload.consoleErrors,
+      screenshotDataUrl,
+      pins: payload.pins.map((p) => ({
+        id: p.id,
+        number: p.number,
+        note: p.note,
+        element: p.element,
+      })),
+    }),
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, error: 'Invalid pairing token. Check the Pin-to-Prompt popup.' };
+  }
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    return { ok: false, error: `Bridge rejected submission (${response.status}): ${errText.slice(0, 120)}` };
+  }
+
+  const json = (await response.json()) as { ok: boolean; count?: number; captureId?: string };
+  return { ok: Boolean(json.ok), count: json.count, captureId: json.captureId };
+}
+
+chrome.commands.onCommand.addListener(async (command) => {
+  if (command !== 'toggle-pin-mode') return;
+  const tab = await getActiveTab();
+  if (!tab?.id || !tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
+    return;
+  }
+  try {
+    await togglePinModeOnTab(tab.id);
+  } catch (err) {
+    console.warn('[Pin-to-Prompt] Failed to toggle Pin Mode:', err);
+  }
+});
+
+chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
+  (async () => {
+    switch (message.type) {
+      case 'TOGGLE_ACTIVE_TAB': {
+        const tab = await getActiveTab();
+        if (!tab?.id || !tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
+          sendResponse({ ok: false, error: 'Open an http:// or https:// page to drop pins.' });
+          return;
+        }
+        const state = await togglePinModeOnTab(tab.id);
+        sendResponse({ ok: true, ...state });
+        return;
+      }
+
+      case 'GET_ACTIVE_TAB_STATE': {
+        const tab = await getActiveTab();
+        if (!tab?.id) {
+          sendResponse({ active: false, pinCount: 0, supported: false });
+          return;
+        }
+        const supported = Boolean(tab.url && (tab.url.startsWith('http://') || tab.url.startsWith('https://')));
+        if (!supported) {
+          sendResponse({ active: false, pinCount: 0, supported: false });
+          return;
+        }
+        try {
+          const state = (await chrome.tabs.sendMessage(tab.id, { type: 'GET_PIN_MODE_STATE' })) as {
+            active: boolean;
+            pinCount: number;
+          };
+          sendResponse({ ...state, supported: true });
+        } catch {
+          sendResponse({ active: false, pinCount: 0, supported: true });
+        }
+        return;
+      }
+
+      case 'GET_SETTINGS': {
+        const settings = await loadSettings();
+        sendResponse(settings);
+        return;
+      }
+
+      case 'SAVE_SETTINGS': {
+        const saved = await saveSettings(message.settings);
+        const health = await checkBridgeHealth(saved);
+        sendResponse({ settings: saved, health });
+        return;
+      }
+
+      case 'BRIDGE_HEALTH': {
+        const health = await checkBridgeHealth(message.settings);
+        sendResponse(health);
+        return;
+      }
+
+      case 'SEND_PINS': {
+        const result = await handleSendPins(message.payload, sender.tab);
+        sendResponse(result);
+        return;
+      }
+
+      case 'GET_BRIDGE_PINS': {
+        const settings = await loadSettings();
+        if (!settings.token) {
+          sendResponse({ ok: false, pins: [] });
+          return;
+        }
+        const qs = new URLSearchParams({ status: 'all' });
+        if (message.url) qs.set('url', message.url);
+        const res = await fetch(`${settings.serverUrl}/pins?${qs.toString()}`, {
+          headers: { 'X-Pin-Token': settings.token },
+        });
+        if (!res.ok) {
+          sendResponse({ ok: false, pins: [] });
+          return;
+        }
+        const data = (await res.json()) as { ok: boolean; pins: unknown[] };
+        sendResponse(data);
+        return;
+      }
+
+      case 'CLEAR_BRIDGE_PINS': {
+        const settings = await loadSettings();
+        if (!settings.token) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const res = await fetch(`${settings.serverUrl}/pins`, {
+          method: 'DELETE',
+          headers: { 'X-Pin-Token': settings.token },
+        });
+        sendResponse({ ok: res.ok });
+        return;
+      }
+    }
+  })().catch((err) => {
+    sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  });
+
+  return true;
+});

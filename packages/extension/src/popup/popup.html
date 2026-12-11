@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pin-to-Prompt</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon-48.png" alt="" class="logo" width="24" height="24" />
+          <div>
+            <h1>Pin-to-Prompt</h1>
+            <p class="subtitle">Visual pins for your AI agent</p>
+          </div>
+        </div>
+        <span id="status-badge" class="badge is-offline">Checking...</span>
+      </header>
+
+      <section class="action-card">
+        <button id="toggle-btn" class="primary-btn" type="button">
+          <span id="toggle-label">Start Pin Mode</span>
+          <kbd>Alt+Shift+P</kbd>
+        </button>
+        <p id="page-hint" class="muted-note">
+          Click any element on this tab, type a quick note, then send straight to your agent.
+        </p>
+        <div id="counts-row" class="counts-row" hidden>
+          <span><strong id="open-count">0</strong> open in MCP</span>
+          <span class="dot-sep">·</span>
+          <span><strong id="resolved-count">0</strong> resolved</span>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Local MCP Pairing</h2>
+          <span class="port-hint">127.0.0.1 only</span>
+        </div>
+
+        <label class="field">
+          <span>Bridge URL</span>
+          <input id="server-url" type="text" placeholder="http://127.0.0.1:47832" spellcheck="false" />
+        </label>
+
+        <label class="field">
+          <span>Pairing token</span>
+          <div class="token-row">
+            <input id="token-input" type="password" placeholder="Paste token from --setup" spellcheck="false" autocomplete="off" />
+            <button id="reveal-btn" type="button" class="ghost-btn" title="Show or hide token">Show</button>
+          </div>
+        </label>
+
+        <div class="form-actions">
+          <button id="save-btn" type="button" class="secondary-btn">Save &amp; Test</button>
+          <span id="save-feedback" class="feedback"></span>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Agent Setup (1 line)</h2>
+          <button id="copy-cmd-btn" type="button" class="link-btn">Copy</button>
+        </div>
+        <pre id="setup-cmd" class="code-box">claude mcp add pin-to-prompt -- npx -y pin-to-prompt-mcp</pre>
+        <p class="muted-note">
+          Run <code>npx pin-to-prompt-mcp --setup</code> for your pairing token and Cursor / Codex config.
+        </p>
+      </section>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
