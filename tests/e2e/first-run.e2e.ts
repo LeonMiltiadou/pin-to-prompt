@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
@@ -62,10 +62,14 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     await (await download).saveAs(zip);
     const unpacked = join(temp, 'unpacked');
     if (process.platform === 'win32') {
-      execFileSync('powershell.exe', ['-NoProfile', '-Command', 'Expand-Archive download.zip unpacked'], { cwd: temp });
+      // Use Windows' built-in BSD tar so extraction doesn't depend on the runner's PowerShell modules.
+      mkdirSync(unpacked);
+      execFileSync(join(process.env.SystemRoot!, 'System32', 'tar.exe'), ['-xf', zip, '-C', unpacked]);
     } else {
       execFileSync('unzip', ['-q', zip, '-d', unpacked]);
     }
+    const manifest = JSON.parse(readFileSync(join(unpacked, 'manifest.json'), 'utf8'));
+    expect(manifest.name).toBe('Pin-to-Prompt');
     expect(errors).toEqual([]);
 
     init = spawn(process.execPath, [MCP_CLI_PATH, 'init', '--no-open', '--only', 'cursor', '--local'], {
