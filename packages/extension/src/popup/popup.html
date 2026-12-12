@@ -1,82 +1,64 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Pin-to-Prompt</title>
-    <link rel="stylesheet" href="popup.css" />
-  </head>
-  <body>
-    <div class="app">
-      <header class="header">
-        <div class="brand">
-          <img src="icons/icon-48.png" alt="" class="logo" width="24" height="24" />
-          <div>
-            <h1>Pin-to-Prompt</h1>
-            <p class="subtitle">Visual pins for your AI agent</p>
-          </div>
-        </div>
-        <span id="status-badge" class="badge is-offline">Checking...</span>
-      </header>
-
-      <section class="action-card">
-        <button id="toggle-btn" class="primary-btn" type="button">
-          <span id="toggle-label">Start Pin Mode</span>
-          <kbd>Alt+Shift+P</kbd>
-        </button>
-        <p id="page-hint" class="muted-note">
-          Click any element on this tab, type a quick note, then send straight to your agent.
-        </p>
-        <div id="counts-row" class="counts-row" hidden>
-          <span><strong id="open-count">0</strong> open in MCP</span>
-          <span class="dot-sep">·</span>
-          <span><strong id="resolved-count">0</strong> resolved</span>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="section-head">
-          <h2>Quick Setup (All Agents)</h2>
-          <button id="copy-cmd-btn" type="button" class="link-btn">Copy</button>
-        </div>
-        <pre id="setup-cmd" class="code-box">npx -y pin-to-prompt-mcp init</pre>
-        <p class="muted-note">
-          Works with Claude Code, Codex, Gemini, Cursor, Windsurf, and Pi. Auto-pairs this extension in one click.
-        </p>
-      </section>
-
-      <section class="section">
-        <div class="section-head">
-          <h2>Bridge Connection</h2>
-          <span class="port-hint">Local or HTTPS</span>
-        </div>
-
-        <label class="field">
-          <span>Bridge URL</span>
-          <input id="server-url" type="text" placeholder="http://127.0.0.1:47832" spellcheck="false" />
-        </label>
-
-        <label class="field">
-          <span>Pairing token</span>
-          <div class="token-row">
-            <input
-              id="token-input"
-              type="password"
-              placeholder="Auto-filled by init, or paste token"
-              spellcheck="false"
-              autocomplete="off"
-            />
-            <button id="reveal-btn" type="button" class="ghost-btn" title="Show or hide token">Show</button>
-          </div>
-        </label>
-
-        <div class="form-actions">
-          <button id="save-btn" type="button" class="secondary-btn">Save &amp; Test</button>
-          <span id="save-feedback" class="feedback"></span>
-        </div>
-      </section>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pin-to-Prompt</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="app">
+    <header>
+      <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 23C10 20 3 14.5 3 10a9 9 0 1 1 18 0c0 4.5-7 10-9 13Zm0-9.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/></svg>
+      <h1>Pin-to-Prompt</h1>
+      <span id="status-badge" class="badge" role="status">Checking…</span>
+    </header>
+    <button id="toggle-btn" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
+      <span id="toggle-label">Start Pin Mode</span>
+      <kbd>Alt+Shift+P</kbd>
+    </button>
+    <p id="page-hint">Click an element to leave a note. Copy it or send it to your agent.</p>
+    <div id="counts-row" hidden>
+      <div>Pins <b id="open-count">0</b> open · <b id="resolved-count">0</b> resolved</div>
+      <div id="batch-count"></div>
     </div>
-
-    <script src="popup.js"></script>
-  </body>
+    <section>
+      <details id="setup" name="config">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+          Quick Setup
+        </summary>
+        <div class="panel">
+          Run in your terminal to pair automatically.
+          <div class="command">
+            <code id="setup-cmd">npx -y pin-to-prompt-mcp init</code>
+            <button id="copy-cmd-btn" aria-live="polite">Copy</button>
+          </div>
+          Works with Claude Code, Codex, Gemini, Cursor, Windsurf and Pi.
+        </div>
+      </details>
+      <details id="connection" name="config">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M15 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
+          <span id="connection-label">Manual / Remote HTTPS bridge</span>
+        </summary>
+        <form class="panel">
+          <label for="server-url">Bridge URL</label>
+          <input id="server-url" type="url" required spellcheck="false" autocomplete="off" />
+          <label for="token-input">Pairing token</label>
+          <div class="token-row">
+            <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
+            <button id="reveal-btn" type="button">Show</button>
+          </div>
+          <div class="actions">
+            <button id="save-btn">Save &amp; Test</button>
+            <span id="save-feedback" role="status"></span>
+          </div>
+        </form>
+      </details>
+    </section>
+  </main>
+  <script src="popup.js"></script>
+</body>
 </html>

@@ -11,7 +11,7 @@ You are a curious visitor who loaded the Chrome extension first without installi
 
 ## Steps to Execute
 1. **Verify offline/unpaired UX is graceful:**
-   - Open `chrome-extension://<EXTENSION_ID>/popup.html` and confirm **Start Pin Mode** is still immediately clickable even while the badge shows **Not paired** (no hard gate forcing MCP setup first).
+   - With an HTTP page active, open the Chrome toolbar popup and confirm **Start Pin Mode** is still immediately clickable even while the badge shows **Not paired** (no hard gate forcing MCP setup first).
 2. **Drop 2 pins on the page:**
    - Open the sample web page and start Pin Mode.
    - Confirm the floating dock shows **Send to Agent** disabled (with a helpful tooltip explaining MCP is not paired/running) while **Copy** enables as soon as a pin is saved.
@@ -19,7 +19,7 @@ You are a curious visitor who loaded the Chrome extension first without installi
    - Confirm there are no bloated format tabs, dropdown menus, or cluttered chrome in the floating dock — just a single clean **Copy** action.
 3. **Click 1-click Copy:**
    - Click **Copy** in the floating dock.
-   - Verify button feedback (`Copied ✓`) and toast (`Copied prompt with DOM context to clipboard`).
+   - Verify the **Copied prompt** toast appears and the buttons stay in place.
 4. **Inspect the copied clipboard text:**
    - Read the exact clipboard text.
    - Verify it includes:

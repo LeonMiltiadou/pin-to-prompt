@@ -556,11 +556,12 @@ export interface ExtensionBrowserHandle {
   close: () => Promise<void>;
 }
 
-export async function launchChromiumWithExtension(userDataDir: string): Promise<ExtensionBrowserHandle> {
+export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1): Promise<ExtensionBrowserHandle> {
   assertBuiltArtifacts();
 
   const context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
+    deviceScaleFactor,
     viewport: { width: 1280, height: 820 },
     args: [
       `--disable-extensions-except=${EXTENSION_DIST_PATH}`,

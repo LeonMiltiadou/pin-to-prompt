@@ -46,3 +46,7 @@ You work on two local web apps at once (for example, a billing dashboard and an 
 ## Visual & UX Inspection Checklist
 - Inspect the Part A screenshot: verify the default dock looks completely uncluttered with no target picker element and the `#1` toast is crisp and unobstructed.
 - Inspect the Part B screenshot: verify the target picker pill and upward-opening dropdown menu align neatly with the dock, text does not clip awkwardly, status dots and subtitles are legible, and the menu never obscures the dock buttons.
+
+## Picker placement and keyboard check
+
+With routing enabled, open the picker and check that the selected item, project and status are legible. Use the arrow keys to reach a target and Escape to dismiss the menu without adding a pin. Drag the dock by its grip to the upper right, reopen the picker and narrow the window. Verify the list flips below the dock, stays onscreen and still selects the correct destination. With routing disabled, check that there is no target button or empty space for it.

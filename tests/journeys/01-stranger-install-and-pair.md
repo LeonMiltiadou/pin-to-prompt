@@ -13,9 +13,10 @@ You are a developer who just discovered Pin-to-Prompt. You have never configured
 
 ## Steps to Execute
 1. **Check the unconfigured popup first:**
-   - Open `chrome-extension://<EXTENSION_ID>/popup.html`.
+   - With an HTTP page active, open the Chrome toolbar popup.
    - Take a screenshot.
    - Verify the status badge clearly tells a first-time user they are **Not paired**, and that the Quick Setup command (`npx -y pin-to-prompt-mcp init`) is immediately visible and legible.
+   - Copy the command and check the clipboard and **Copied** feedback. Open **Manual / Remote HTTPS bridge** and verify **Save & Test** fits without scrolling. Check **Show** and **Hide** with a dummy value. Close the popup.
 2. **Run universal `init`:**
    - Run `node packages/mcp/dist/cli.js init --no-open --port <PORT>` inside the isolated `HOME` and `PIN_TO_PROMPT_DIR`.
    - Confirm it prints a clean summary configuring the detected agents, leaves all pre-existing unrelated settings untouched, and outputs a single-use `http://127.0.0.1:<PORT>/pair#<nonce>` link.
@@ -24,14 +25,14 @@ You are a developer who just discovered Pin-to-Prompt. You have never configured
    - Open the printed `http://127.0.0.1:<PORT>/pair#<nonce>` URL in Chromium.
    - Wait for auto-pairing to complete, then take a screenshot of the confirmation page.
    - Verify:
-     - The page updates to **"Paired! You can close this tab."** with a green checkmark state.
+     - The page updates to **Extension paired** and **You can close this tab.** with a green checkmark state.
      - The `#<nonce>` fragment is immediately stripped from `window.location.hash` / address bar.
 4. **Verify single-use replay rejection:**
    - Open the exact same `/pair#<nonce>` URL a second time in a new tab.
    - Verify it fails cleanly with **"Pairing failed"** and an actionable recovery hint (never silently re-pairing).
 5. **Confirm green Connected badge in popup:**
-   - Re-open `chrome-extension://<EXTENSION_ID>/popup.html` and take a screenshot.
-   - Verify the status badge is green **Connected**, the Bridge URL matches `http://127.0.0.1:<PORT>`, and the token field is auto-populated (masked by default, toggleable with **Show**) without ever manually pasting a token.
+   - Reopen the toolbar popup and take a screenshot.
+   - Verify the status badge is green **Connected** and both disclosure rows are closed. Open **Connection settings** and confirm the Bridge URL matches `http://127.0.0.1:<PORT>`, and the token field is auto-populated (masked by default, toggleable with **Show**) without ever manually pasting a token.
 
 ## Visual & UX Inspection Checklist
 - Inspect every screenshot taken during the journey.

@@ -31,7 +31,7 @@ export async function compositeAnnotatedScreenshot(
   try {
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const ctx = canvas.getContext('2d');
-    if (!ctx) return rawDataUrl;
+    if (!ctx) throw new Error('Could not annotate screenshot. Nothing sent.');
 
     ctx.drawImage(bitmap, 0, 0);
 
@@ -53,20 +53,19 @@ export async function compositeAnnotatedScreenshot(
 
       const scratch = new OffscreenCanvas(smallW, smallH);
       const sCtx = scratch.getContext('2d');
-      if (sCtx) {
-        sCtx.imageSmoothingEnabled = true;
-        sCtx.drawImage(canvas, rx, ry, rw, rh, 0, 0, smallW, smallH);
+      if (!sCtx) throw new Error('Could not redact screenshot. Nothing sent.');
+      sCtx.imageSmoothingEnabled = true;
+      sCtx.drawImage(canvas, rx, ry, rw, rh, 0, 0, smallW, smallH);
 
-        ctx.save();
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(scratch, 0, 0, smallW, smallH, rx, ry, rw, rh);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-        ctx.fillRect(rx, ry, rw, rh);
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
-        ctx.lineWidth = Math.max(2, Math.round(2 * scale));
-        ctx.strokeRect(rx, ry, rw, rh);
-        ctx.restore();
-      }
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(scratch, 0, 0, smallW, smallH, rx, ry, rw, rh);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+      ctx.lineWidth = Math.max(2, Math.round(2 * scale));
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
     }
 
     // 2. Subtle bounding box highlight around each pinned element
@@ -87,37 +86,33 @@ export async function compositeAnnotatedScreenshot(
     }
 
     // 3. Crisp numbered circular badges (high contrast on light & dark backgrounds)
-    const radius = Math.round(15 * scale);
-    const fontSize = Math.round(14 * scale);
-
+    const radius = Math.round(13 * scale);
+    const outer = radius + Math.round(3 * scale);
     for (const pin of pins) {
-      const cx = Math.min(bitmap.width - radius - 2, Math.max(radius + 2, Math.round(pin.x * scaleX)));
-      const cy = Math.min(bitmap.height - radius - 2, Math.max(radius + 2, Math.round(pin.y * scaleY)));
-
+      const cx = Math.min(bitmap.width - outer, Math.max(outer, Math.round(pin.x * scaleX)));
+      const cy = Math.min(bitmap.height - outer, Math.max(outer, Math.round(pin.y * scaleY)));
       ctx.save();
-      // Subtle dark outer shadow for visibility on bright surfaces
-      ctx.shadowColor = 'rgba(15, 23, 42, 0.55)';
-      ctx.shadowBlur = Math.round(8 * scale);
-      ctx.shadowOffsetY = Math.round(2 * scale);
-
-      // Coral badge circle
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = '#f05a28';
-      ctx.fill();
-
-      // White inner ring
+      ctx.shadowColor = '#0005';
+      ctx.shadowBlur = 9 * scale;
+      ctx.shadowOffsetY = 3 * scale;
+      const circle = (r: number, color: string) => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+      };
+      circle(outer, '#201916');
       ctx.shadowColor = 'transparent';
-      ctx.lineWidth = Math.max(2, Math.round(2.5 * scale));
-      ctx.strokeStyle = '#ffffff';
-      ctx.stroke();
+      circle(radius + Math.round(2 * scale), '#fff');
+      circle(radius, '#ff805b');
 
-      // Crisp centered white number
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.fillStyle = '#27140e';
+      ctx.font = `700 ${Math.round(13 * scale)}px Arial, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(pin.number), cx, cy + Math.round(0.5 * scale));
+      const text = String(pin.number);
+      const metrics = ctx.measureText(text);
+      const baseline = cy + (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
+      ctx.fillText(text, cx, Math.round(baseline), radius * 1.65);
       ctx.restore();
     }
 

@@ -76,6 +76,8 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
 
     const data = (await res.json()) as {
       ok?: boolean;
+      openBatchCount?: number;
+      resolvedBatchCount?: number;
       openCount?: number;
       resolvedCount?: number;
     };
@@ -83,6 +85,8 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
     return {
       status: data.ok ? 'connected' : 'offline',
       serverUrl: settings.serverUrl,
+      openBatchCount: data.openBatchCount,
+      resolvedBatchCount: data.resolvedBatchCount,
       openCount: Number(data.openCount) || 0,
       resolvedCount: Number(data.resolvedCount) || 0,
     };
@@ -191,6 +195,10 @@ async function handleSendPins(
 
   if (tab?.windowId !== undefined) {
     const rawDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    // Restore the toolbar while the image is processed and dispatched.
+    if (tab.id !== undefined) {
+      void chrome.tabs.sendMessage(tab.id, { type: 'SHOW_AFTER_CAPTURE' }).catch(() => {});
+    }
     screenshotDataUrl = await compositeAnnotatedScreenshot(
       rawDataUrl,
       payload.viewport,

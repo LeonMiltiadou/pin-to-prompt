@@ -23,6 +23,10 @@ interface OverlayWindow extends Window {
   __pinToPromptController?: PinToPromptOverlay;
 }
 
+function clamp(value: number, size: number, limit: number): number {
+  return Math.max(8, Math.min(value, limit - size - 8));
+}
+
 const HOST_ID = 'pin-to-prompt-root';
 
 function queryMainBridgeComponent(el: Element): ComponentHint {
@@ -133,14 +137,14 @@ class PinToPromptOverlay {
       }
       if (msg.type === 'HIDE_FOR_CAPTURE') {
         if (this.host) {
-          this.host.style.visibility = 'hidden';
+          this.host.setAttribute('data-capture', '');
         }
         requestAnimationFrame(() => sendResponse({ ok: true }));
         return true;
       }
       if (msg.type === 'SHOW_AFTER_CAPTURE') {
         if (this.host) {
-          this.host.style.visibility = 'visible';
+          this.host.removeAttribute('data-capture');
         }
         sendResponse({ ok: true });
         return true;
@@ -168,6 +172,7 @@ class PinToPromptOverlay {
 
     this.hoverPill = document.createElement('div');
     this.hoverPill.className = 'ptp-hover-pill';
+    this.hoverPill.append(document.createElement('span'), document.createElement('small'));
 
     this.redactLayer = document.createElement('div');
     this.redactPreview = document.createElement('div');
@@ -188,10 +193,10 @@ class PinToPromptOverlay {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
         </button>
       </div>
-      <textarea class="ptp-note-input" placeholder="Describe what to change..."></textarea>
+      <textarea class="ptp-note-input" aria-label="Pin note" placeholder="What should change?"></textarea>
       <div class="ptp-resolution-banner" style="display:none"></div>
       <div class="ptp-popover-foot">
-        <span class="ptp-hint">Enter to save · Esc to cancel</span>
+        <span class="ptp-hint"><b>Enter</b> save · <b>Shift+Enter</b> newline · <b>Esc</b> cancel</span>
         <button type="button" class="ptp-save-btn">Save</button>
       </div>
     `;
@@ -215,8 +220,13 @@ class PinToPromptOverlay {
       this.commitActivePopover(false);
     });
 
+    this.noteInput.addEventListener('input', () => {
+      const pin = this.pins.find(p => p.id === this.activePinId);
+      if (pin) this.fitNote(pin);
+    });
     this.noteInput.addEventListener('keydown', (e) => {
       e.stopPropagation();
+      if (e.isComposing) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         this.commitActivePopover(false);
@@ -226,7 +236,7 @@ class PinToPromptOverlay {
       }
     });
 
-    // Floating bottom-right dock
+    // Floating command bar
     this.dock = document.createElement('div');
     this.dock.className = 'ptp-dock';
     this.dock.innerHTML = `
@@ -238,12 +248,16 @@ class PinToPromptOverlay {
         <span class="ptp-count">0 pins</span>
       </div>
       <div class="ptp-divider"></div>
-      <button type="button" class="ptp-dock-btn is-icon ptp-blur-btn" title="Blur sensitive area" aria-label="Blur sensitive area">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+      <button type="button" class="ptp-dock-btn ptp-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3" stroke-dasharray="3 3"/><path d="M7 12h10" stroke-width="4"/></svg>
+        Redact
       </button>
       <button type="button" class="ptp-dock-btn is-primary ptp-send-btn" disabled>Send to Agent</button>
-      <button type="button" class="ptp-dock-btn ptp-copy-btn" disabled>Copy</button>
-      <button type="button" class="ptp-dock-btn is-icon ptp-clear-btn" title="Clear pins" aria-label="Clear pins" disabled>
+      <button type="button" class="ptp-dock-btn ptp-copy-btn" title="Copy prompt with element details" disabled>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M16 5V4a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v9a2 2 0 0 0 2 2h1"/></svg>
+        <span>Copy</span>
+      </button>
+      <button type="button" class="ptp-dock-btn is-icon is-danger ptp-clear-btn" title="Clear pins" aria-label="Clear pins" disabled>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
       </button>
       <button type="button" class="ptp-dock-btn ptp-done-btn">Done</button>
@@ -258,7 +272,19 @@ class PinToPromptOverlay {
     this.doneBtn = this.dock.querySelector('.ptp-done-btn')!;
 
     const dragHandle = this.dock.querySelector('.ptp-drag-handle') as HTMLDivElement;
-    dragHandle.addEventListener('mousedown', this.onDockDragStart);
+    dragHandle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      // Keep the release (and resulting click) on the grip even past a clamped edge.
+      dragHandle.setPointerCapture(event.pointerId);
+      this.setTargetMenuOpen(false);
+      const rect = this.dock.getBoundingClientRect();
+      this.dockDrag = { offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top };
+    });
+    dragHandle.addEventListener('pointermove', (event) => {
+      if (dragHandle.hasPointerCapture(event.pointerId)) this.moveDock(event.clientX, event.clientY);
+    });
+    dragHandle.addEventListener('lostpointercapture', () => { this.dockDrag = null; });
 
     this.blurBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -281,7 +307,7 @@ class PinToPromptOverlay {
       this.deactivate();
     });
 
-    this.dock.addEventListener('click', (e) => {
+    this.layer.addEventListener('mousedown', (e) => {
       if (this.targetMenuOpen && this.targetPickerEl) {
         const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
         if (!path.includes(this.targetPickerEl)) {
@@ -292,6 +318,7 @@ class PinToPromptOverlay {
 
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'ptp-toast';
+    this.toastEl.setAttribute('role', 'status');
 
     this.layer.append(
       this.hoverBox,
@@ -313,8 +340,8 @@ class PinToPromptOverlay {
     this.blurMode = false;
     this.ensureDom();
     if (this.host) {
-      this.host.style.display = 'block';
-      this.host.style.visibility = 'visible';
+      this.host.hidden = false;
+      this.host.removeAttribute('data-capture');
     }
 
     document.addEventListener('mousemove', this.onMouseMove, true);
@@ -353,8 +380,10 @@ class PinToPromptOverlay {
     this.active = false;
     this.blurMode = false;
     this.setTargetMenuOpen(false);
-    this.closePopover();
+    this.commitActivePopover(true);
+    this.hideToast();
     this.hideHover();
+    this.dockDrag = null;
     this.redactStart = null;
     this.redactPreview.style.display = 'none';
 
@@ -365,7 +394,7 @@ class PinToPromptOverlay {
     document.removeEventListener('keydown', this.onKeyDown, true);
     window.removeEventListener('scroll', this.onViewportChange, true);
     window.removeEventListener('resize', this.onViewportChange, true);
-    document.documentElement.style.cursor = '';
+    this.layer.classList.remove('is-redacting');
 
     if (this.syncTimer !== null) {
       window.clearInterval(this.syncTimer);
@@ -373,7 +402,7 @@ class PinToPromptOverlay {
     }
 
     if (this.host) {
-      this.host.style.display = 'none';
+      this.host.hidden = true;
     }
   }
 
@@ -388,10 +417,10 @@ class PinToPromptOverlay {
     if (this.blurMode) {
       this.commitActivePopover(true);
       this.hideHover();
-      document.documentElement.style.cursor = 'crosshair';
-      this.showToast('Drag over sensitive areas to blur before capture');
+      this.layer.classList.add('is-redacting');
+      this.showToast('Drag to redact · Esc to finish');
     } else {
-      document.documentElement.style.cursor = '';
+      this.layer.classList.remove('is-redacting');
       this.redactStart = null;
       this.redactPreview.style.display = 'none';
       this.hideToast();
@@ -402,24 +431,21 @@ class PinToPromptOverlay {
   private onMouseMove = (event: MouseEvent): void => {
     if (!this.active) return;
 
-    if (this.dockDrag) {
-      this.moveDock(event.clientX, event.clientY);
-      return;
-    }
+    if (this.dockDrag) return;
 
     if (this.redactStart) {
       this.updateRedactPreview(event.clientX, event.clientY);
       return;
     }
 
-    if (this.blurMode || this.activePinId || this.isEventInsideOverlay(event)) {
+    if (this.blurMode || this.activePinId || this.targetMenuOpen || this.isEventInsideOverlay(event)) {
       this.hideHover();
       return;
     }
 
     const clientX = event.clientX;
     const clientY = event.clientY;
-    if (this.hoverRaf !== null) return;
+    if (this.hoverRaf !== null) cancelAnimationFrame(this.hoverRaf);
     this.hoverRaf = requestAnimationFrame(() => {
       this.hoverRaf = null;
       if (!this.active || this.blurMode || this.activePinId) return;
@@ -435,23 +461,19 @@ class PinToPromptOverlay {
 
   private onMouseDown = (event: MouseEvent): void => {
     if (!this.active) return;
-    if (this.isEventInsideOverlay(event)) return;
+    if (this.isEventInsideOverlay(event) && event.composedPath()[0] !== this.layer) return;
     if (event.button !== 0) return;
 
     // Prevent host buttons/inputs from stealing focus when dropping a pin
     event.preventDefault();
     event.stopPropagation();
 
-    if (!this.blurMode) return;
+    if (this.targetMenuOpen || !this.blurMode) return;
     this.redactStart = { x: event.clientX, y: event.clientY };
     this.updateRedactPreview(event.clientX, event.clientY);
   };
 
   private onMouseUp = (event: MouseEvent): void => {
-    if (this.dockDrag) {
-      this.dockDrag = null;
-      return;
-    }
     if (!this.active || !this.redactStart) return;
 
     event.preventDefault();
@@ -480,7 +502,7 @@ class PinToPromptOverlay {
 
   private onClick = (event: MouseEvent): void => {
     if (!this.active) return;
-    if (this.isEventInsideOverlay(event)) return;
+    if (this.isEventInsideOverlay(event) && event.composedPath()[0] !== this.layer) return;
     if (event.button !== 0) return;
     // Ignore synthetic keyboard-triggered clicks (e.g. Space/Enter on a focused button)
     if (!event.isTrusted || (event.clientX === 0 && event.clientY === 0)) return;
@@ -488,15 +510,13 @@ class PinToPromptOverlay {
     event.preventDefault();
     event.stopPropagation();
 
-    if (this.blurMode) {
-      return;
-    }
-
     // If the opt-in target menu is open, clicking outside closes it cleanly without dropping a pin
     if (this.targetMenuOpen) {
       this.setTargetMenuOpen(false);
       return;
     }
+
+    if (this.blurMode) return;
 
     // If a popover is open, clicking outside closes/commits it without dropping an accidental pin
     if (this.activePinId) {
@@ -512,11 +532,13 @@ class PinToPromptOverlay {
 
   private onKeyDown = (event: KeyboardEvent): void => {
     if (!this.active) return;
+    if (event.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       if (this.targetMenuOpen) {
         this.setTargetMenuOpen(false);
+        this.targetTriggerBtn?.focus();
       } else if (this.activePinId) {
         this.cancelActivePopover();
       } else if (this.blurMode) {
@@ -529,40 +551,44 @@ class PinToPromptOverlay {
 
   private onViewportChange = (): void => {
     if (!this.active) return;
+    this.positionDock();
     this.recomputePinPositions();
     this.renderPins();
     if (this.activePinId) {
       const pin = this.pins.find((p) => p.id === this.activePinId);
-      if (pin) this.positionPopover(pin);
+      if (pin) this.fitNote(pin);
     }
     if (this.hoveredEl && !this.activePinId && !this.blurMode) {
       this.renderHover(this.hoveredEl);
     }
   };
 
-  private onDockDragStart = (event: MouseEvent): void => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = this.dock.getBoundingClientRect();
-    this.dockDrag = {
-      offsetX: event.clientX - rect.left,
-      offsetY: event.clientY - rect.top,
-    };
-  };
-
   private moveDock(clientX: number, clientY: number): void {
     if (!this.dockDrag) return;
-    const rect = this.dock.getBoundingClientRect();
-    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-    const left = Math.min(maxLeft, Math.max(8, clientX - this.dockDrag.offsetX));
-    const top = Math.min(maxTop, Math.max(8, clientY - this.dockDrag.offsetY));
-    this.dockCustomPos = { left, top };
-    this.dock.style.left = `${left}px`;
-    this.dock.style.top = `${top}px`;
-    this.dock.style.right = 'auto';
-    this.dock.style.bottom = 'auto';
+    this.dockCustomPos = { left: clientX - this.dockDrag.offsetX, top: clientY - this.dockDrag.offsetY };
+    this.positionDock();
+  }
+
+  private positionDock(): void {
+    if (this.dockCustomPos) {
+      const { left, top } = this.dockCustomPos;
+      this.dock.style.inset = `${clamp(top, this.dock.offsetHeight, this.layer.clientHeight)}px auto auto ${clamp(left, this.dock.offsetWidth, this.layer.clientWidth)}px`;
+    }
+    if (this.targetMenuOpen && this.targetMenuEl && this.targetTriggerBtn) {
+      this.positionAccessory(this.targetMenuEl, this.targetTriggerBtn);
+    }
+    if (this.toastEl.classList.contains('is-visible')) this.positionAccessory(this.toastEl, this.dock);
+  }
+
+  private positionAccessory(panel: HTMLElement, anchor: HTMLElement): void {
+    const dock = this.dock.getBoundingClientRect();
+    const rect = anchor.getBoundingClientRect();
+    const above = dock.top - 18;
+    const below = this.layer.clientHeight - dock.bottom - 18;
+    const up = above >= below || above >= Math.min(320, panel.scrollHeight + 2);
+    panel.style.maxHeight = `${Math.max(32, Math.min(320, up ? above : below))}px`;
+    panel.style.left = `${clamp(rect.left + (rect.width - panel.offsetWidth) / 2, panel.offsetWidth, this.layer.clientWidth)}px`;
+    panel.style.top = `${clamp(up ? dock.top - panel.offsetHeight - 10 : dock.bottom + 10, panel.offsetHeight, this.layer.clientHeight)}px`;
   }
 
   private pickTargetElement(x: number, y: number): Element | null {
@@ -587,16 +613,18 @@ class PinToPromptOverlay {
     this.hoverBox.style.height = `${rect.height}px`;
 
     const hint = queryMainBridgeComponent(el);
-    this.hoverPill.textContent = formatElementPill(el, hint.componentName);
-    this.hoverPill.style.display = 'block';
-
-    const pillTop = rect.top >= 30 ? rect.top - 26 : Math.min(window.innerHeight - 28, rect.bottom + 6);
-    const pillLeft = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 260));
-    this.hoverPill.style.left = `${pillLeft}px`;
-    this.hoverPill.style.top = `${pillTop}px`;
+    this.hoverPill.firstElementChild!.textContent = formatElementPill(el, hint.componentName);
+    this.hoverPill.lastElementChild!.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
+    this.hoverPill.style.display = 'flex';
+    const { offsetWidth: width, offsetHeight: height } = this.hoverPill;
+    const top = rect.top >= height + 15 ? rect.top - height - 7 : rect.bottom + 7;
+    this.hoverPill.style.left = `${clamp(rect.left, width, this.layer.clientWidth)}px`;
+    this.hoverPill.style.top = `${clamp(top, height, this.layer.clientHeight)}px`;
   }
 
   private hideHover(): void {
+    if (this.hoverRaf !== null) cancelAnimationFrame(this.hoverRaf);
+    this.hoverRaf = null;
     this.hoveredEl = null;
     if (this.hoverBox) this.hoverBox.style.display = 'none';
     if (this.hoverPill) this.hoverPill.style.display = 'none';
@@ -649,6 +677,7 @@ class PinToPromptOverlay {
     const pin = this.pins.find((p) => p.id === pinId);
     if (!pin) return;
 
+    this.setTargetMenuOpen(false);
     this.activePinId = pin.id;
     this.hideHover();
 
@@ -658,6 +687,7 @@ class PinToPromptOverlay {
       ? `${pin.element.componentName} · ${pin.element.tag}`
       : pin.element.selector;
     this.popoverTag.textContent = label;
+    this.popoverTag.title = label;
     this.noteInput.value = pin.note;
 
     if (pin.status === 'resolved') {
@@ -668,33 +698,33 @@ class PinToPromptOverlay {
     }
 
     this.popover.style.display = 'block';
-    this.positionPopover(pin);
+    this.popover.scrollTop = 0;
+    this.fitNote(pin);
     this.renderPins();
 
     // Focus synchronously so fast typing immediately lands in the note input
-    this.noteInput.focus();
+    this.noteInput.focus({ preventScroll: true });
     this.noteInput.setSelectionRange(this.noteInput.value.length, this.noteInput.value.length);
   }
 
-  private positionPopover(pin: PinWithElement): void {
-    const popWidth = 296;
-    const popHeight = this.popover.offsetHeight || 168;
-    const margin = 14;
-
-    let left = pin.x + 20;
-    if (left + popWidth > window.innerWidth - margin) {
-      left = pin.x - popWidth - 20;
+  private fitNote(pin: PinWithElement): void {
+    this.noteInput.style.height = '0px';
+    this.noteInput.style.height = `${this.noteInput.scrollHeight}px`;
+    const { offsetWidth: width, offsetHeight: height } = this.popover;
+    const gap = 26;
+    let left = pin.x + gap;
+    let top = pin.y - 36;
+    if (left + width > this.layer.clientWidth - 8) {
+      if (pin.x - gap - width >= 8) {
+        left = pin.x - gap - width;
+      } else {
+        // On narrow screens the card may fit only above or below the pin.
+        left = pin.x - width / 2;
+        top = pin.y > this.layer.clientHeight / 2 ? pin.y - gap - height : pin.y + gap;
+      }
     }
-    left = Math.min(Math.max(margin, left), window.innerWidth - popWidth - margin);
-
-    let top = pin.y - 24;
-    if (top + popHeight > window.innerHeight - margin) {
-      top = window.innerHeight - popHeight - margin;
-    }
-    top = Math.max(margin, top);
-
-    this.popover.style.left = `${Math.round(left)}px`;
-    this.popover.style.top = `${Math.round(top)}px`;
+    this.popover.style.left = `${clamp(left, width, this.layer.clientWidth)}px`;
+    this.popover.style.top = `${clamp(top, height, this.layer.clientHeight)}px`;
   }
 
   private commitActivePopover(deleteIfEmpty: boolean): void {
@@ -794,8 +824,10 @@ class PinToPromptOverlay {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `ptp-pin${pin.id === this.activePinId ? ' is-active' : ''}${pin.status === 'resolved' ? ' is-resolved' : ''}`;
-      btn.style.left = `${pin.x}px`;
-      btn.style.top = `${pin.y}px`;
+      if (pin.x < 0 || pin.y < 0 || pin.x > this.layer.clientWidth || pin.y > this.layer.clientHeight) continue;
+      btn.style.left = `${Math.max(17, Math.min(this.layer.clientWidth - 17, pin.x))}px`;
+      btn.style.top = `${Math.max(17, Math.min(this.layer.clientHeight - 17, pin.y))}px`;
+      btn.setAttribute('aria-label', `Edit pin ${pin.number}`);
       btn.textContent = pin.status === 'resolved' ? '✓' : String(pin.number);
       btn.title = pin.note ? `#${pin.number}: ${pin.note}` : `Pin #${pin.number}`;
       btn.setAttribute('data-pin-id', pin.id);
@@ -827,14 +859,15 @@ class PinToPromptOverlay {
 
       const label = document.createElement('span');
       label.className = 'ptp-redact-label';
-      label.textContent = 'Blurred';
-      el.appendChild(label);
+      label.textContent = 'Redacted';
+      if (box.width > 98 && box.height > 22) el.appendChild(label);
 
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.className = 'ptp-redact-remove';
       rm.textContent = '×';
-      rm.title = 'Remove blur area';
+      rm.title = 'Remove redaction';
+      rm.setAttribute('aria-label', rm.title);
       rm.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -870,11 +903,16 @@ class PinToPromptOverlay {
           : ''
     }`;
 
+    this.statusDot.parentElement!.title = this.bridgeState === 'connected' ? 'Connected to bridge' : 'Copy available without a bridge';
+    this.blurBtn.setAttribute('aria-pressed', String(this.blurMode));
     this.blurBtn.classList.toggle('is-active', this.blurMode);
     this.copyBtn.disabled = count === 0;
     this.clearBtn.disabled = count === 0 && this.redactions.length === 0;
 
+    if (this.bridgeState !== 'connected' && this.targetPickerEl) this.removeTargetPicker();
     if (!this.isSending) {
+      this.sendBtn.style.width = '';
+      this.sendBtn.removeAttribute('aria-label');
       const activeTarget = this.getSelectedTarget();
       this.sendBtn.disabled = count === 0 || this.bridgeState !== 'connected';
       this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
@@ -890,12 +928,7 @@ class PinToPromptOverlay {
       }
     }
 
-    if (this.dockCustomPos) {
-      this.dock.style.left = `${this.dockCustomPos.left}px`;
-      this.dock.style.top = `${this.dockCustomPos.top}px`;
-      this.dock.style.right = 'auto';
-      this.dock.style.bottom = 'auto';
-    }
+    this.positionDock();
   }
 
   private getSelectedTarget(): DispatchTarget | null {
@@ -913,9 +946,11 @@ class PinToPromptOverlay {
     }
     if (this.targetMenuEl) {
       this.targetMenuEl.classList.toggle('is-open', open);
-      if (open && this.dock) {
-        const dockRect = this.dock.getBoundingClientRect();
-        this.targetMenuEl.classList.toggle('is-below', dockRect.top < 260);
+      if (open) {
+        this.hideToast();
+        this.hideHover();
+        this.commitActivePopover(true);
+        this.positionDock();
       }
     }
   }
@@ -961,6 +996,16 @@ class PinToPromptOverlay {
       this.setTargetMenuOpen(!this.targetMenuOpen);
     });
 
+    picker.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!this.targetMenuOpen) this.setTargetMenuOpen(true);
+      const buttons = Array.from(menu.querySelectorAll('button'));
+      const current = buttons.findIndex(btn => btn === this.shadow?.activeElement);
+      const next = event.key === 'ArrowDown' ? current + 1 : current < 0 ? buttons.length - 1 : current - 1;
+      buttons[(next + buttons.length) % buttons.length]?.focus();
+    });
     picker.append(trigger, menu);
     this.dock.insertBefore(picker, this.sendBtn);
 
@@ -987,6 +1032,8 @@ class PinToPromptOverlay {
       ? `Target: ${activeTarget.name}`
       : 'Target: Local inbox (auto-copy "Fix pins #id")';
 
+    const focused = this.targetMenuEl.querySelector<HTMLElement>(':focus')?.dataset.targetId;
+    const scrollTop = this.targetMenuEl.scrollTop;
     this.targetMenuEl.innerHTML = '';
 
     const createOption = (opts: {
@@ -1072,7 +1119,7 @@ class PinToPromptOverlay {
           createOption({
             id: target.id,
             title: target.name,
-            subtitle: target.subtitle,
+            subtitle: [target.subtitle, target.status].filter(Boolean).join(' · '),
             status: target.status,
             selected: activeTarget?.id === target.id,
           }),
@@ -1088,6 +1135,10 @@ class PinToPromptOverlay {
     }
 
     this.updateDockState();
+    this.targetMenuEl.scrollTop = scrollTop;
+    if (focused !== undefined) {
+      Array.from(this.targetMenuEl.querySelectorAll('button')).find(btn => btn.dataset.targetId === focused)?.focus();
+    }
   }
 
   private selectTarget(targetId: string | null): void {
@@ -1095,6 +1146,7 @@ class PinToPromptOverlay {
     this.originTargetLoaded = true;
     this.setTargetMenuOpen(false);
     this.renderTargetPicker();
+    this.targetTriggerBtn?.focus();
     void chrome.runtime
       .sendMessage({
         type: 'SET_ORIGIN_TARGET',
@@ -1162,7 +1214,7 @@ class PinToPromptOverlay {
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         ta.style.pointerEvents = 'none';
-        document.body.appendChild(ta);
+        this.layer.appendChild(ta);
         ta.focus();
         ta.select();
         const ok = document.execCommand('copy');
@@ -1232,16 +1284,20 @@ class PinToPromptOverlay {
 
     const selectedTarget = this.getSelectedTarget();
 
+    const sentPins = [...this.pins];
     this.isSending = true;
+    this.sendBtn.style.width = `${this.sendBtn.offsetWidth}px`;
+    this.sendBtn.setAttribute('aria-busy', 'true');
     this.sendBtn.disabled = true;
-    this.sendBtn.textContent = 'Sending...';
+    this.sendBtn.setAttribute('aria-label', 'Sending');
+    this.sendBtn.textContent = selectedTarget ? '' : 'Sending';
 
     try {
       const consoleErrors = queryMainBridgeErrors();
 
       // Hide overlay cleanly before captureVisibleTab so dock/rings don't clutter the annotated PNG
       if (this.host) {
-        this.host.style.visibility = 'hidden';
+        this.host.setAttribute('data-capture', '');
       }
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40))),
@@ -1260,7 +1316,7 @@ class PinToPromptOverlay {
               dpr: window.devicePixelRatio || 1,
             },
             consoleErrors,
-            pins: this.pins.map((p) => ({
+            pins: sentPins.map((p) => ({
               id: p.id,
               number: p.number,
               note: p.note,
@@ -1274,7 +1330,7 @@ class PinToPromptOverlay {
         })) as SendPinsResult | undefined;
       } finally {
         if (this.host) {
-          this.host.style.visibility = 'visible';
+          this.host.removeAttribute('data-capture');
         }
       }
 
@@ -1282,7 +1338,7 @@ class PinToPromptOverlay {
         // Track any newly assigned batch-scoped pin IDs returned by the bridge
         if (Array.isArray(response.pins)) {
           for (const remotePin of response.pins) {
-            const localPin = this.pins.find((p) => p.number === remotePin.number);
+            const localPin = sentPins[remotePin.number - 1];
             if (localPin && remotePin.id && !localPin.remoteIds.includes(remotePin.id)) {
               localPin.remoteIds.push(remotePin.id);
             }
@@ -1291,8 +1347,10 @@ class PinToPromptOverlay {
 
         const batchId = typeof response.batchId === 'string' && response.batchId.trim() ? response.batchId.trim() : null;
         this.sentToBridge = true;
+        this.sendBtn.removeAttribute('aria-busy');
+        this.sendBtn.setAttribute('aria-label', 'Sent');
         this.sendBtn.classList.add('is-success');
-        this.sendBtn.textContent = 'Sent ✓';
+        this.sendBtn.textContent = selectedTarget ? '✓' : 'Sent ✓';
 
         if (!batchId) {
           // Backwards-compatible fallback when paired to a pre-batch bridge daemon
@@ -1329,6 +1387,7 @@ class PinToPromptOverlay {
 
       throw new Error(response?.error || 'Could not reach local MCP bridge');
     } catch (err: unknown) {
+      this.sendBtn.removeAttribute('aria-busy');
       this.isSending = false;
       this.updateDockState();
       const msg = err instanceof Error ? err.message : 'Failed to send pins';
@@ -1359,34 +1418,23 @@ class PinToPromptOverlay {
       })),
     });
 
-    await this.copyTextToClipboard(prompt);
-
-    const prev = this.copyBtn.textContent;
-    this.copyBtn.textContent = 'Copied ✓';
-    this.showToast('Copied prompt with DOM context to clipboard');
-    window.setTimeout(() => {
-      this.copyBtn.textContent = prev || 'Copy';
-    }, 1500);
+    const copied = await this.copyTextToClipboard(prompt);
+    this.showToast(copied ? 'Copied prompt' : 'Could not copy. Check clipboard access.');
   }
 
   private showToast(message: string): void {
-    if (!this.toastEl) return;
     this.toastEl.textContent = message;
-    this.toastEl.style.display = 'block';
+    this.toastEl.classList.toggle('is-success', /^(Sent|Copied)/.test(message));
+    this.toastEl.classList.add('is-visible');
+    this.positionDock();
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      this.toastEl.style.display = 'none';
-    }, 4200);
+    this.toastTimer = window.setTimeout(() => this.hideToast(), 4200);
   }
 
   private hideToast(): void {
-    if (this.toastTimer !== null) {
-      window.clearTimeout(this.toastTimer);
-      this.toastTimer = null;
-    }
-    if (this.toastEl) {
-      this.toastEl.style.display = 'none';
-    }
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = null;
+    this.toastEl.classList.remove('is-visible');
   }
 }
 
