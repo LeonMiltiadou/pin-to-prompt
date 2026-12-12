@@ -26,6 +26,26 @@ export function resolvePort(overridePort?: number): number {
   return DEFAULT_PORT;
 }
 
+export function resolveTargetsUrl(overrideUrl?: string): string | undefined {
+  const raw = (overrideUrl ?? process.env.PIN_TO_PROMPT_TARGETS_URL ?? '').trim();
+  if (!raw) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid targets webhook URL "${raw}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Targets webhook URL must use http:// or https:// (got "${raw}")`);
+  }
+  return raw.replace(/\/+$/, '');
+}
+
+export function resolveTargetsToken(overrideToken?: string): string | undefined {
+  const raw = (overrideToken ?? process.env.PIN_TO_PROMPT_TARGETS_TOKEN ?? '').trim();
+  return raw || undefined;
+}
+
 export function getRuntimePaths(overrideDir?: string): RuntimePaths {
   const baseDir = resolveBaseDir(overrideDir);
   return {

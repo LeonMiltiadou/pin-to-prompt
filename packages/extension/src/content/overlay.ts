@@ -1,11 +1,14 @@
 import type {
   BridgeConnectionState,
   BridgeHealthResult,
+  BridgeTargetsResult,
   ComponentHint,
   ConsoleErrorEntry,
   ContentMessage,
+  DispatchTarget,
   LocalPin,
   RedactionBox,
+  SendPinsResult,
 } from '../shared/types';
 import { extractElementContext, formatElementPill, formatStandalonePrompt } from './domContext';
 import { OVERLAY_CSS } from './styles';
@@ -68,6 +71,18 @@ class PinToPromptOverlay {
   private toastTimer: number | null = null;
   private sentToBridge = false;
   private isSending = false;
+
+  // Opt-in targets webhook state (inactive and unmounted by default)
+  private targetsEnabled = false;
+  private targets: DispatchTarget[] = [];
+  private targetsError: string | undefined;
+  private selectedTargetId: string | null = null;
+  private originTargetLoaded = false;
+  private targetMenuOpen = false;
+  private targetPickerEl: HTMLDivElement | null = null;
+  private targetTriggerBtn: HTMLButtonElement | null = null;
+  private targetLabelEl: HTMLSpanElement | null = null;
+  private targetMenuEl: HTMLDivElement | null = null;
 
   // Blur drag state
   private redactStart: { x: number; y: number } | null = null;
@@ -265,6 +280,15 @@ class PinToPromptOverlay {
       this.deactivate();
     });
 
+    this.dock.addEventListener('click', (e) => {
+      if (this.targetMenuOpen && this.targetPickerEl) {
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+        if (!path.includes(this.targetPickerEl)) {
+          this.setTargetMenuOpen(false);
+        }
+      }
+    });
+
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'ptp-toast';
 
@@ -303,11 +327,20 @@ class PinToPromptOverlay {
     this.updateDockState();
     this.renderPins();
     this.renderRedactions();
-    void this.refreshBridgeHealth();
+    this.originTargetLoaded = false;
+    void this.refreshBridgeHealth().then(() => {
+      if (this.bridgeState === 'connected') {
+        void this.refreshTargets();
+      }
+    });
 
     if (this.syncTimer !== null) window.clearInterval(this.syncTimer);
     this.syncTimer = window.setInterval(() => {
-      void this.refreshBridgeHealth();
+      void this.refreshBridgeHealth().then(() => {
+        if (this.bridgeState === 'connected') {
+          void this.refreshTargets();
+        }
+      });
       if (this.sentToBridge && this.pins.length > 0) {
         void this.syncResolvedFromBridge();
       }
@@ -318,6 +351,7 @@ class PinToPromptOverlay {
     if (!this.active) return;
     this.active = false;
     this.blurMode = false;
+    this.setTargetMenuOpen(false);
     this.closePopover();
     this.hideHover();
     this.redactStart = null;
@@ -457,6 +491,12 @@ class PinToPromptOverlay {
       return;
     }
 
+    // If the opt-in target menu is open, clicking outside closes it cleanly without dropping a pin
+    if (this.targetMenuOpen) {
+      this.setTargetMenuOpen(false);
+      return;
+    }
+
     // If a popover is open, clicking outside closes/commits it without dropping an accidental pin
     if (this.activePinId) {
       this.commitActivePopover(true);
@@ -474,7 +514,9 @@ class PinToPromptOverlay {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (this.activePinId) {
+      if (this.targetMenuOpen) {
+        this.setTargetMenuOpen(false);
+      } else if (this.activePinId) {
         this.cancelActivePopover();
       } else if (this.blurMode) {
         this.toggleBlurMode();
@@ -830,10 +872,14 @@ class PinToPromptOverlay {
     this.clearBtn.disabled = count === 0 && this.redactions.length === 0;
 
     if (!this.isSending) {
+      const activeTarget = this.getSelectedTarget();
       this.sendBtn.disabled = count === 0 || this.bridgeState !== 'connected';
       this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
+      this.sendBtn.textContent = activeTarget ? 'Send' : 'Send to Agent';
       if (this.bridgeState === 'connected') {
-        this.sendBtn.title = 'Send pins + annotated screenshot to local MCP server';
+        this.sendBtn.title = activeTarget
+          ? `Send pins directly to ${activeTarget.name}`
+          : 'Send pins + annotated screenshot to local MCP server';
       } else if (this.bridgeState === 'unauthorized' || this.bridgeState === 'unconfigured') {
         this.sendBtn.title = 'Add your pairing token in the Pin-to-Prompt extension popup to connect';
       } else {
@@ -846,6 +892,282 @@ class PinToPromptOverlay {
       this.dock.style.top = `${this.dockCustomPos.top}px`;
       this.dock.style.right = 'auto';
       this.dock.style.bottom = 'auto';
+    }
+  }
+
+  private getSelectedTarget(): DispatchTarget | null {
+    if (!this.targetsEnabled || !this.selectedTargetId) return null;
+    return this.targets.find((t) => t.id === this.selectedTargetId) ?? null;
+  }
+
+  private setTargetMenuOpen(open: boolean): void {
+    this.targetMenuOpen = open;
+    if (this.targetPickerEl) {
+      this.targetPickerEl.classList.toggle('is-open', open);
+    }
+    if (this.targetTriggerBtn) {
+      this.targetTriggerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    if (this.targetMenuEl) {
+      this.targetMenuEl.classList.toggle('is-open', open);
+      if (open && this.dock) {
+        const dockRect = this.dock.getBoundingClientRect();
+        this.targetMenuEl.classList.toggle('is-below', dockRect.top < 260);
+      }
+    }
+  }
+
+  private removeTargetPicker(): void {
+    this.setTargetMenuOpen(false);
+    if (this.targetPickerEl) {
+      this.targetPickerEl.remove();
+      this.targetPickerEl = null;
+      this.targetTriggerBtn = null;
+      this.targetLabelEl = null;
+      this.targetMenuEl = null;
+    }
+  }
+
+  private ensureTargetPicker(): void {
+    if (!this.dock || !this.sendBtn) return;
+    if (this.targetPickerEl && this.dock.contains(this.targetPickerEl)) return;
+
+    const picker = document.createElement('div');
+    picker.className = 'ptp-target-picker';
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'ptp-dock-btn ptp-target-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.title = 'Choose target agent or local inbox';
+    trigger.innerHTML = `
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+      <span class="ptp-target-label">Local inbox</span>
+      <svg class="ptp-target-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+    `;
+
+    const menu = document.createElement('div');
+    menu.className = 'ptp-target-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-label', 'Dispatch target');
+
+    trigger.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.setTargetMenuOpen(!this.targetMenuOpen);
+    });
+
+    picker.append(trigger, menu);
+    this.dock.insertBefore(picker, this.sendBtn);
+
+    this.targetPickerEl = picker;
+    this.targetTriggerBtn = trigger;
+    this.targetLabelEl = trigger.querySelector('.ptp-target-label');
+    this.targetMenuEl = menu;
+  }
+
+  private renderTargetPicker(): void {
+    if (!this.targetsEnabled || this.bridgeState !== 'connected') {
+      this.removeTargetPicker();
+      this.updateDockState();
+      return;
+    }
+
+    this.ensureTargetPicker();
+    if (!this.targetTriggerBtn || !this.targetLabelEl || !this.targetMenuEl) return;
+
+    const activeTarget = this.getSelectedTarget();
+    this.targetLabelEl.textContent = activeTarget ? activeTarget.name : 'Local inbox';
+    this.targetTriggerBtn.classList.toggle('is-targeted', Boolean(activeTarget));
+    this.targetTriggerBtn.title = activeTarget
+      ? `Target: ${activeTarget.name}`
+      : 'Target: Local inbox (auto-copy "Fix pins #id")';
+
+    this.targetMenuEl.innerHTML = '';
+
+    const createOption = (opts: {
+      id: string | null;
+      title: string;
+      subtitle?: string;
+      status?: string;
+      selected: boolean;
+    }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ptp-target-option${opts.selected ? ' is-selected' : ''}`;
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', opts.selected ? 'true' : 'false');
+      btn.setAttribute('data-target-id', opts.id ?? '');
+
+      const main = document.createElement('div');
+      main.className = 'ptp-target-option-main';
+
+      const row = document.createElement('div');
+      row.className = 'ptp-target-option-row';
+
+      if (opts.status) {
+        const dot = document.createElement('span');
+        const normalized = opts.status.toLowerCase();
+        const dotClass =
+          normalized === 'active' || normalized === 'online' || normalized === 'ready' || normalized === 'working'
+            ? ' is-live'
+            : normalized === 'idle' || normalized === 'waiting'
+              ? ' is-idle'
+              : '';
+        dot.className = `ptp-target-option-dot${dotClass}`;
+        row.appendChild(dot);
+      }
+
+      const title = document.createElement('span');
+      title.className = 'ptp-target-option-title';
+      title.textContent = opts.title;
+      row.appendChild(title);
+      main.appendChild(row);
+
+      if (opts.subtitle) {
+        const sub = document.createElement('span');
+        sub.className = 'ptp-target-option-sub';
+        sub.textContent = opts.subtitle;
+        main.appendChild(sub);
+      }
+
+      btn.appendChild(main);
+
+      if (opts.selected) {
+        const check = document.createElement('span');
+        check.className = 'ptp-target-option-check';
+        check.textContent = '✓';
+        btn.appendChild(check);
+      }
+
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.selectTarget(opts.id);
+      });
+
+      return btn;
+    };
+
+    this.targetMenuEl.appendChild(
+      createOption({
+        id: null,
+        title: 'Local inbox (copy #id)',
+        subtitle: 'Auto-copy "Fix pins #id" for any chat',
+        selected: !activeTarget,
+      }),
+    );
+
+    if (this.targets.length > 0) {
+      const divider = document.createElement('div');
+      divider.className = 'ptp-target-menu-divider';
+      this.targetMenuEl.appendChild(divider);
+
+      for (const target of this.targets) {
+        this.targetMenuEl.appendChild(
+          createOption({
+            id: target.id,
+            title: target.name,
+            subtitle: target.subtitle,
+            status: target.status,
+            selected: activeTarget?.id === target.id,
+          }),
+        );
+      }
+    } else {
+      const empty = document.createElement('div');
+      empty.className = 'ptp-target-empty';
+      empty.textContent = this.targetsError
+        ? `Targets unavailable (${this.targetsError}) - local inbox still works.`
+        : 'No active targets reported - using local inbox.';
+      this.targetMenuEl.appendChild(empty);
+    }
+
+    this.updateDockState();
+  }
+
+  private selectTarget(targetId: string | null): void {
+    this.selectedTargetId = targetId;
+    this.originTargetLoaded = true;
+    this.setTargetMenuOpen(false);
+    this.renderTargetPicker();
+    void chrome.runtime
+      .sendMessage({
+        type: 'SET_ORIGIN_TARGET',
+        origin: window.location.origin,
+        targetId,
+      })
+      .catch(() => {});
+  }
+
+  private async refreshTargets(): Promise<void> {
+    if (this.bridgeState !== 'connected') {
+      if (this.targetsEnabled) {
+        this.targetsEnabled = false;
+        this.targets = [];
+        this.removeTargetPicker();
+        this.updateDockState();
+      }
+      return;
+    }
+
+    try {
+      const res = (await chrome.runtime.sendMessage({ type: 'GET_TARGETS' })) as BridgeTargetsResult | undefined;
+      if (!res?.ok || !res.enabled) {
+        this.targetsEnabled = false;
+        this.targets = [];
+        this.targetsError = undefined;
+        this.removeTargetPicker();
+        this.updateDockState();
+        return;
+      }
+
+      this.targetsEnabled = true;
+      this.targets = Array.isArray(res.targets) ? res.targets : [];
+      this.targetsError = res.error;
+
+      if (!this.originTargetLoaded) {
+        this.originTargetLoaded = true;
+        try {
+          const saved = (await chrome.runtime.sendMessage({
+            type: 'GET_ORIGIN_TARGET',
+            origin: window.location.origin,
+          })) as { targetId?: string | null } | undefined;
+          if (saved?.targetId && this.targets.some((t) => t.id === saved.targetId)) {
+            this.selectedTargetId = saved.targetId;
+          }
+        } catch {
+          // ignore storage lookup errors
+        }
+      }
+
+      this.renderTargetPicker();
+    } catch {
+      // Keep Pin Mode functional even if target lookup fails
+    }
+  }
+
+  private async copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+      } catch {
+        return false;
+      }
     }
   }
 
@@ -890,11 +1212,16 @@ class PinToPromptOverlay {
   }
 
   private async handleSendToAgent(): Promise<void> {
+    if (this.targetMenuOpen) {
+      this.setTargetMenuOpen(false);
+    }
     if (this.activePinId) {
       this.commitActivePopover(false);
     }
     this.recomputePinPositions();
     if (this.pins.length === 0) return;
+
+    const selectedTarget = this.getSelectedTarget();
 
     this.isSending = true;
     this.sendBtn.disabled = true;
@@ -911,7 +1238,7 @@ class PinToPromptOverlay {
         requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40))),
       );
 
-      let response: { ok?: boolean; count?: number; error?: string } | undefined;
+      let response: SendPinsResult | undefined;
       try {
         response = (await chrome.runtime.sendMessage({
           type: 'SEND_PINS',
@@ -933,8 +1260,9 @@ class PinToPromptOverlay {
               element: p.element,
             })),
             redactions: this.redactions,
+            ...(selectedTarget ? { targetId: selectedTarget.id, targetName: selectedTarget.name } : {}),
           },
-        })) as { ok?: boolean; count?: number; error?: string } | undefined;
+        })) as SendPinsResult | undefined;
       } finally {
         if (this.host) {
           this.host.style.visibility = 'visible';
@@ -942,13 +1270,31 @@ class PinToPromptOverlay {
       }
 
       if (response?.ok) {
+        const batchId = response.batchId || '#1';
+        const pointer = `Fix pins ${batchId}`;
         this.sentToBridge = true;
         this.sendBtn.classList.add('is-success');
         this.sendBtn.textContent = 'Sent ✓';
-        this.showToast(`Sent ${response.count ?? this.pins.length} pins to agent. Ask it to "fix my pins".`);
+
+        if (response.dispatched === true) {
+          const targetLabel = response.targetName || selectedTarget?.name || 'target';
+          this.showToast(`Sent ${batchId} → ${targetLabel}`);
+        } else if (response.dispatched === false) {
+          const copied = await this.copyTextToClipboard(pointer);
+          this.showToast(
+            copied
+              ? `Saved as ${batchId} (dispatch failed) · Copied "${pointer}"`
+              : `Saved as ${batchId} (dispatch failed) · Use "${pointer}"`,
+          );
+        } else {
+          const copied = await this.copyTextToClipboard(pointer);
+          this.showToast(
+            copied ? `Sent as ${batchId} · Copied "${pointer}"` : `Sent as ${batchId} · Tell your agent: "${pointer}"`,
+          );
+        }
+
         window.setTimeout(() => {
           this.sendBtn.classList.remove('is-success');
-          this.sendBtn.textContent = 'Send to Agent';
           this.isSending = false;
           this.updateDockState();
         }, 1800);
@@ -958,7 +1304,6 @@ class PinToPromptOverlay {
       throw new Error(response?.error || 'Could not reach local MCP bridge');
     } catch (err: unknown) {
       this.isSending = false;
-      this.sendBtn.textContent = 'Send to Agent';
       this.updateDockState();
       const msg = err instanceof Error ? err.message : 'Failed to send pins';
       this.showToast(msg);
@@ -988,18 +1333,7 @@ class PinToPromptOverlay {
       })),
     });
 
-    try {
-      await navigator.clipboard.writeText(prompt);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = prompt;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
+    await this.copyTextToClipboard(prompt);
 
     const prev = this.copyBtn.textContent;
     this.copyBtn.textContent = 'Copied ✓';
@@ -1016,7 +1350,7 @@ class PinToPromptOverlay {
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.style.display = 'none';
-    }, 3200);
+    }, 4200);
   }
 
   private hideToast(): void {

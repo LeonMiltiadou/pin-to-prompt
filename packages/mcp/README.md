@@ -39,10 +39,19 @@ npx -y pin-to-prompt-mcp --daemon
 ```
 
 - Serves Streamable HTTP MCP at `POST /mcp` (authenticate with `Authorization: Bearer <token>` or `X-Pin-Token: <token>`).
-- Serves the Chrome extension bridge on the same port (`/health`, `/pins`, `/pins/resolve`, `/pair`).
-- Shares the same disk store (`~/.pin-to-prompt`) and MCP tools (`get_pins`, `resolve_pins`, `clear_pins`).
+- Serves the Chrome extension bridge on the same port (`/health`, `/pins`, `/pins/resolve`, `/targets`, `/pair`).
+- Shares the same disk store (`~/.pin-to-prompt`) and MCP tools (`get_pins`, `resolve_pins`, `clear_pins`) with numbered batch isolation (`#1`, `#2`, ...).
+
+## Optional Targets & Dispatch Webhook
+
+Pass `--targets-url <base-url>` (or `PIN_TO_PROMPT_TARGETS_URL`) and optional `--targets-token <token>` (`PIN_TO_PROMPT_TARGETS_TOKEN`) to unlock a live target selector pill in the Chrome extension dock:
+
+- `GET <targets-url>/targets` -> `{ "targets": [{ "id": "...", "name": "...", "subtitle": "...", "status": "active" }] }`
+- `POST <targets-url>/dispatch` -> receives `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }` after saving the batch to `PinStore`.
 
 ## Environment Variables
 
 - `PIN_TO_PROMPT_PORT`: localhost bridge port (default: `47832`)
 - `PIN_TO_PROMPT_DIR`: store and config directory (default: `~/.pin-to-prompt`)
+- `PIN_TO_PROMPT_TARGETS_URL`: optional targets/dispatch webhook base URL
+- `PIN_TO_PROMPT_TARGETS_TOKEN`: optional Bearer token sent to the targets webhook

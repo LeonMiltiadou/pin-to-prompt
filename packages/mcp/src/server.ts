@@ -2,33 +2,76 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { SERVER_VERSION } from './config.js';
-import type { PinStore } from './store.js';
-import type { PinRecord } from './types.js';
+import { normalizeBatchId, type PinStore } from './store.js';
+import type { BatchRecord, BatchSummary, PinRecord } from './types.js';
 
-export function formatPinsForAgent(pins: PinRecord[]): string {
+export function formatOpenBatchesDirectory(batches: BatchSummary[]): string {
+  const lines: string[] = [
+    `Found ${batches.length} open pin batches. Call \`get_pins({ batchId: "#<n>" })\` for the batch matching your current project (or ask the user which \`#id\` to work on if ambiguous).`,
+    '',
+  ];
+
+  for (const batch of batches) {
+    const titlePart = batch.title ? `${batch.title} ` : '';
+    const targetPart = batch.targetName ? ` · Target: \`${batch.targetName}\`` : '';
+    const countPart = `${batch.openCount} open pin${batch.openCount === 1 ? '' : 's'}`;
+    lines.push(
+      `- **${batch.id}** - ${titlePart}(\`${batch.origin}\` · ${batch.url}) · ${countPart}${targetPart} · Preview: ${JSON.stringify(batch.previewNote)}`,
+    );
+  }
+
+  lines.push(
+    '',
+    'Screenshots are omitted from this directory so projects stay isolated. Fetch a single batch with `get_pins({ batchId: "#<n>" })` to inspect its DOM details and annotated PNG.',
+  );
+
+  return lines.join('\n');
+}
+
+export function formatPinsForAgent(pins: PinRecord[], batches: Record<string, BatchRecord> = {}): string {
   if (pins.length === 0) {
     return 'No matching pins found. Use the Pin-to-Prompt Chrome extension to drop pins on a page and click "Send to Agent".';
   }
 
-  // Group pins by page URL so multi-page batches stay easy to scan
-  const byUrl = new Map<string, PinRecord[]>();
+  // Group pins by batchId (or URL for legacy pins) so every batch stays cleanly labeled
+  const groups = new Map<string, { batchId?: string; url: string; pins: PinRecord[] }>();
   for (const pin of pins) {
-    const list = byUrl.get(pin.url) ?? [];
-    list.push(pin);
-    byUrl.set(pin.url, list);
+    const normalizedBatch = normalizeBatchId(pin.batchId);
+    const key = normalizedBatch ? `batch:${normalizedBatch}` : `url:${pin.url}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { batchId: normalizedBatch, url: pin.url, pins: [] };
+      groups.set(key, group);
+    }
+    group.pins.push(pin);
   }
 
-  const sections: string[] = [];
-  sections.push(`Found ${pins.length} pin${pins.length === 1 ? '' : 's'}.`);
+  const distinctBatchIds = Array.from(
+    new Set(pins.map((p) => normalizeBatchId(p.batchId)).filter((id): id is string => Boolean(id))),
+  );
+  const singleBatchId = distinctBatchIds.length === 1 ? distinctBatchIds[0] : undefined;
 
-  for (const [url, pagePins] of byUrl.entries()) {
+  const sections: string[] = [];
+  sections.push(
+    singleBatchId
+      ? `Found ${pins.length} pin${pins.length === 1 ? '' : 's'} in Batch ${singleBatchId}.`
+      : `Found ${pins.length} pin${pins.length === 1 ? '' : 's'}.`,
+  );
+
+  for (const group of groups.values()) {
+    const pagePins = group.pins;
     const sample = pagePins[0];
+    const batchMeta = group.batchId ? batches[group.batchId] : undefined;
+    const headingPrefix = group.batchId ? `Batch ${group.batchId} - ` : 'Page: ';
     const headerLines: string[] = [
-      `## Page: ${sample.title ? `${sample.title} (${url})` : url}`,
+      `## ${headingPrefix}${sample.title ? `${sample.title} (${group.url})` : group.url}`,
       `Viewport: ${sample.viewport.width}x${sample.viewport.height} @ ${sample.viewport.dpr}x DPR`,
     ];
+    if (batchMeta?.targetName) {
+      headerLines.push(`Target: ${batchMeta.targetName}`);
+    }
 
-    // Deduplicate console errors across pins from the same page
+    // Deduplicate console errors across pins from the same group
     const seenErrors = new Set<string>();
     const uniqueErrors: string[] = [];
     for (const pin of pagePins) {
@@ -89,24 +132,77 @@ export function formatPinsForAgent(pins: PinRecord[]): string {
     }
   }
 
-  sections.push(
-    'When you finish fixing pins, call `resolve_pins` with the fixed `pinIds` (or `all: true`) and a short `resolution` note so the browser extension shows them as resolved.',
-  );
+  if (singleBatchId) {
+    sections.push(
+      `When you finish fixing pins, call \`resolve_pins({ batchId: ${JSON.stringify(singleBatchId)}, resolution: "..." })\` (or pass specific \`pinIds\`) so the browser extension marks them resolved without touching other projects' batches.`,
+    );
+  } else {
+    sections.push(
+      'When you finish fixing pins, call `resolve_pins` with the matching `batchId` (e.g. `batchId: "#1"`) or specific `pinIds` and a short `resolution` note so other projects\' batches stay untouched.',
+    );
+  }
 
   return sections.join('\n\n');
 }
 
 export function createToolHandlers(store: PinStore) {
   return {
-    getPins(args: { status?: 'open' | 'resolved' | 'all'; url?: string; includeScreenshot?: boolean }): CallToolResult {
+    getPins(args: {
+      batchId?: string;
+      status?: 'open' | 'resolved' | 'all';
+      url?: string;
+      includeScreenshot?: boolean;
+    }): CallToolResult {
       const status = args.status ?? 'open';
       const includeScreenshot = args.includeScreenshot ?? true;
-      const { pins, captures } = store.getPins({ status, url: args.url });
+      const batchId = normalizeBatchId(args.batchId);
+      const urlFilter = args.url?.trim() || undefined;
+      const hasFilter = Boolean(batchId || urlFilter);
+
+      // Multi-project protection: when unfiltered on open pins, return a directory if 2+ batches are open
+      if (!hasFilter && status === 'open') {
+        const openBatches = store.getBatchSummaries('open');
+        if (openBatches.length === 0) {
+          return {
+            content: [{ type: 'text', text: formatPinsForAgent([]) }],
+          };
+        }
+        if (openBatches.length >= 2) {
+          return {
+            content: [{ type: 'text', text: formatOpenBatchesDirectory(openBatches) }],
+          };
+        }
+        // Exactly 1 open batch -> return full pins + annotated PNG directly (zero extra round-trips)
+        const onlyBatch = openBatches[0];
+        const queryBatchId = onlyBatch.id.startsWith('#') ? onlyBatch.id : undefined;
+        const { pins, captures, batches } = store.getPins({ status: 'open', batchId: queryBatchId });
+        const content: CallToolResult['content'] = [
+          {
+            type: 'text',
+            text: formatPinsForAgent(pins, batches),
+          },
+        ];
+        if (includeScreenshot && captures.length > 0) {
+          for (const capture of captures.slice(0, 3)) {
+            const base64 = store.readCaptureBase64(capture);
+            if (base64) {
+              content.push({
+                type: 'image',
+                data: base64,
+                mimeType: capture.mimeType,
+              });
+            }
+          }
+        }
+        return { content };
+      }
+
+      const { pins, captures, batches } = store.getPins({ status, url: urlFilter, batchId });
 
       const content: CallToolResult['content'] = [
         {
           type: 'text',
-          text: formatPinsForAgent(pins),
+          text: formatPinsForAgent(pins, batches),
         },
       ];
 
@@ -127,42 +223,52 @@ export function createToolHandlers(store: PinStore) {
       return { content };
     },
 
-    resolvePins(args: { pinIds?: string[]; all?: boolean; resolution?: string }): CallToolResult {
-      if (!args.all && (!args.pinIds || args.pinIds.length === 0)) {
+    resolvePins(args: {
+      batchId?: string;
+      pinIds?: string[];
+      all?: boolean;
+      resolution?: string;
+    }): CallToolResult {
+      const batchId = normalizeBatchId(args.batchId);
+      if (!args.all && !batchId && (!args.pinIds || args.pinIds.length === 0)) {
         return {
           isError: true,
           content: [
             {
               type: 'text',
-              text: 'Provide `pinIds` (array of pin IDs) or set `all: true`.',
+              text: 'Provide `batchId` (e.g. "#4"), `pinIds` (array of pin IDs), or set `all: true`.',
             },
           ],
         };
       }
 
       const result = store.resolvePins({
+        batchId,
         pinIds: args.pinIds,
         all: args.all,
         resolution: args.resolution,
       });
 
+      const batchSuffix = result.batchId ? ` in batch ${result.batchId}` : '';
       const summary =
         result.resolvedIds.length === 0
-          ? `No open pins matched. Remaining open pins: ${result.remainingOpen}.`
-          : `Resolved ${result.resolvedIds.length} pin${result.resolvedIds.length === 1 ? '' : 's'} (${result.resolvedIds.join(', ')}). Remaining open pins: ${result.remainingOpen}.`;
+          ? `No open pins matched${batchSuffix}. Remaining open pins: ${result.remainingOpen}.`
+          : `Resolved ${result.resolvedIds.length} pin${result.resolvedIds.length === 1 ? '' : 's'}${batchSuffix} (${result.resolvedIds.join(', ')}). Remaining open pins: ${result.remainingOpen}.`;
 
       return {
         content: [{ type: 'text', text: summary }],
       };
     },
 
-    clearPins(): CallToolResult {
-      const result = store.clearPins();
+    clearPins(args: { batchId?: string } = {}): CallToolResult {
+      const batchId = normalizeBatchId(args.batchId);
+      const result = store.clearPins({ batchId });
+      const scope = result.batchId ? ` from batch ${result.batchId}` : '';
       return {
         content: [
           {
             type: 'text',
-            text: `Cleared ${result.clearedPins} pin${result.clearedPins === 1 ? '' : 's'} and ${result.clearedCaptures} screenshot capture${result.clearedCaptures === 1 ? '' : 's'}.`,
+            text: `Cleared ${result.clearedPins} pin${result.clearedPins === 1 ? '' : 's'} and ${result.clearedCaptures} screenshot capture${result.clearedCaptures === 1 ? '' : 's'}${scope}.`,
           },
         ],
       };
@@ -183,8 +289,12 @@ export function createPinMcpServer(store: PinStore): McpServer {
     {
       title: 'Get Pin-to-Prompt UI pins',
       description:
-        'Retrieve UI feedback pins dropped with the Pin-to-Prompt Chrome extension, including DOM selectors, React/Vue/Svelte component hints, computed styles, console errors, and the annotated page screenshot.',
+        'Retrieve UI feedback pins dropped with the Pin-to-Prompt Chrome extension, including DOM selectors, React/Vue/Svelte component hints, computed styles, console errors, and the annotated page screenshot. Pass batchId (e.g. "#4" or "4") when working across multiple projects or chats.',
       inputSchema: {
+        batchId: z
+          .string()
+          .optional()
+          .describe('Optional batch ID filter (e.g. "#4" or "4"). Recommended when multiple batches are open.'),
         status: z.enum(['open', 'resolved', 'all']).optional().describe('Filter pins by status (default: "open")'),
         url: z.string().optional().describe('Optional page URL substring filter'),
         includeScreenshot: z
@@ -201,10 +311,14 @@ export function createPinMcpServer(store: PinStore): McpServer {
     {
       title: 'Resolve UI pins',
       description:
-        'Mark specific pins (or all open pins) as resolved after fixing them, with a short resolution note reflected in the Chrome extension.',
+        'Mark a batch of pins (recommended via batchId), specific pinIds, or all open pins as resolved after fixing them, with a short resolution note reflected in the Chrome extension.',
       inputSchema: {
+        batchId: z
+          .string()
+          .optional()
+          .describe('Batch ID to mark resolved (e.g. "#4" or "4"). Resolves only open pins in that batch.'),
         pinIds: z.array(z.string()).optional().describe('Specific pin IDs to mark resolved'),
-        all: z.boolean().optional().describe('Mark all open pins as resolved'),
+        all: z.boolean().optional().describe('Mark all open pins across all batches as resolved'),
         resolution: z.string().optional().describe('Short summary of what was fixed'),
       },
     },
@@ -215,9 +329,16 @@ export function createPinMcpServer(store: PinStore): McpServer {
     'clear_pins',
     {
       title: 'Clear stored pins',
-      description: 'Remove all stored pins and cached screenshot captures from the local Pin-to-Prompt store.',
+      description:
+        'Remove a specific batch (by batchId) or all stored pins and cached screenshot captures from the local Pin-to-Prompt store.',
+      inputSchema: {
+        batchId: z
+          .string()
+          .optional()
+          .describe('Optional batch ID to clear (e.g. "#4" or "4"). Omit to clear all stored pins and screenshots.'),
+      },
     },
-    async () => handlers.clearPins(),
+    async (args) => handlers.clearPins(args),
   );
 
   return server;

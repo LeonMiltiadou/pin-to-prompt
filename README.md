@@ -37,7 +37,23 @@ Useful `init` / `pair` flags:
 2. On any page (such as your `localhost` app), press `Alt+Shift+P` or click **Start Pin Mode** in the extension popup.
 3. Click any element to drop a numbered pin, type your note, and press `Enter` (`Esc` cancels cleanly).
 4. Optional: click the blur icon in the floating dock to pixelate sensitive areas before capture.
-5. Click **Send to Agent** (or **Copy** for a standalone Markdown prompt without MCP), then tell your coding agent: **"fix my pins"**.
+5. Click **Send to Agent** (or **Copy** for a standalone Markdown prompt without MCP). Pin-to-Prompt saves your submission as an isolated numbered batch (for example `#4`) and copies `Fix pins #4` to your clipboard: just paste into any agent chat and press `Enter`.
+
+## Multi-Project Batch Routing
+
+Every **Send to Agent** creates an isolated numbered batch (`#1`, `#2`, ...) scoped by site origin so multiple projects and chats never collide:
+
+- **Single open batch:** calling `get_pins()` with no arguments returns that batch's pins and annotated screenshot immediately with zero extra round-trips.
+- **Multiple open batches:** calling `get_pins()` returns a compact directory of open batches (`#1`, `#2`, ...) without mixing screenshots across projects, so the agent fetches only its own batch with `get_pins({ batchId: "#4" })`.
+- **Safe resolution:** `resolve_pins({ batchId: "#4", resolution: "..." })` and `clear_pins({ batchId: "#4" })` affect only that batch and leave other projects' open pins untouched.
+
+## Optional Generic Targets & Dispatch Webhook (`--targets-url`)
+
+By default the Chrome dock stays uncluttered with zero extra dropdowns. Power users or external orchestrators/IDEs can optionally expose a live target picker in Chrome and receive direct dispatch notifications by passing `--targets-url <base-url>` (or `PIN_TO_PROMPT_TARGETS_URL`), plus optional `--targets-token <token>` (`PIN_TO_PROMPT_TARGETS_TOKEN`, sent as `Authorization: Bearer <token>`):
+
+- `GET <targets-url>/targets` -> returns `{ "targets": [{ "id": "...", "name": "...", "subtitle": "...", "status": "active" }] }`.
+- `POST <targets-url>/dispatch` -> receives `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }` after the batch is safely stored in `PinStore`, so the target agent can immediately call `get_pins({ batchId })`.
+- If the webhook is unreachable or returns an error, the batch is still saved locally and Chrome automatically falls back to copying `Fix pins #<n>`.
 
 ## Always-On Daemon & Remote Bridges (`--daemon` + `/mcp`)
 
@@ -73,3 +89,5 @@ For real human-like exploratory QA, run the AI user-journey prompts in [`tests/j
 Environment overrides:
 - `PIN_TO_PROMPT_PORT`: bridge port (default `47832`).
 - `PIN_TO_PROMPT_DIR`: config and store directory (default `~/.pin-to-prompt`).
+- `PIN_TO_PROMPT_TARGETS_URL`: optional orchestrator/IDE targets webhook base URL (`GET /targets`, `POST /dispatch`).
+- `PIN_TO_PROMPT_TARGETS_TOKEN`: optional Bearer token sent to the targets webhook.

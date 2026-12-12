@@ -2,7 +2,13 @@
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
-import { BRIDGE_HOST, loadOrCreateConfig, resolvePort } from './config.js';
+import {
+  BRIDGE_HOST,
+  loadOrCreateConfig,
+  resolvePort,
+  resolveTargetsToken,
+  resolveTargetsUrl,
+} from './config.js';
 import { configureAgents, formatInitSummary, openUrlInBrowser } from './init.js';
 import { DEFAULT_PAIR_TTL_MS, PairingManager } from './pairing.js';
 import { createPinMcpServer } from './server.js';
@@ -30,9 +36,16 @@ function printHelp(): void {
       '  --no-pair                         Configure agents only (skip browser pairing step)',
       '  --port <port>                     Override localhost bridge port (default: 47832)',
       '',
+      'Server / Daemon flags:',
+      '  --port <port>                     Override localhost bridge port (default: 47832)',
+      '  --targets-url <url>               Optional orchestrator/IDE targets webhook base URL',
+      '  --targets-token <token>           Optional Bearer token sent to the targets webhook',
+      '',
       'Environment variables:',
-      '  PIN_TO_PROMPT_PORT   Localhost bridge port (default: 47832)',
-      '  PIN_TO_PROMPT_DIR    Store directory (default: ~/.pin-to-prompt)',
+      '  PIN_TO_PROMPT_PORT                Localhost bridge port (default: 47832)',
+      '  PIN_TO_PROMPT_DIR                 Store directory (default: ~/.pin-to-prompt)',
+      '  PIN_TO_PROMPT_TARGETS_URL         Optional orchestrator/IDE targets webhook base URL',
+      '  PIN_TO_PROMPT_TARGETS_TOKEN       Optional Bearer token sent to the targets webhook',
       '',
     ].join('\n'),
   );
@@ -230,12 +243,20 @@ async function runPairFlow(options: {
   }
 }
 
-async function runDaemon(port: number, token: string, baseDir: string): Promise<void> {
-  const store = new PinStore(baseDir);
+async function runDaemon(options: {
+  port: number;
+  token: string;
+  baseDir: string;
+  targetsUrl?: string;
+  targetsToken?: string;
+}): Promise<void> {
+  const store = new PinStore(options.baseDir);
   const bridge = await startBridge({
     store,
-    token,
-    port,
+    token: options.token,
+    port: options.port,
+    targetsUrl: options.targetsUrl,
+    targetsToken: options.targetsToken,
   });
 
   if (bridge.mode !== 'owner') {
@@ -247,8 +268,9 @@ async function runDaemon(port: number, token: string, baseDir: string): Promise<
     process.exit(1);
   }
 
+  const targetsSuffix = options.targetsUrl ? `, Targets: ${options.targetsUrl}` : '';
   process.stderr.write(
-    `[pin-to-prompt-mcp] Daemon listening on http://${bridge.host}:${bridge.port} (MCP: /mcp, Bridge: /pins, Pair: /pair)\n`,
+    `[pin-to-prompt-mcp] Daemon listening on http://${bridge.host}:${bridge.port} (MCP: /mcp, Bridge: /pins, Pair: /pair${targetsSuffix})\n`,
   );
 
   let shuttingDown = false;
@@ -337,8 +359,23 @@ async function main(): Promise<void> {
     return;
   }
 
+  const targetsUrlValues = getFlagValues(args, '--targets-url');
+  const targetsTokenValues = getFlagValues(args, '--targets-token');
+  const targetsUrl = resolveTargetsUrl(
+    targetsUrlValues.length > 0 ? targetsUrlValues[targetsUrlValues.length - 1] : undefined,
+  );
+  const targetsToken = resolveTargetsToken(
+    targetsTokenValues.length > 0 ? targetsTokenValues[targetsTokenValues.length - 1] : undefined,
+  );
+
   if (args.includes('--daemon')) {
-    await runDaemon(port, config.token, paths.baseDir);
+    await runDaemon({
+      port,
+      token: config.token,
+      baseDir: paths.baseDir,
+      targetsUrl,
+      targetsToken,
+    });
     return;
   }
 
@@ -347,6 +384,8 @@ async function main(): Promise<void> {
     store,
     token: config.token,
     port,
+    targetsUrl,
+    targetsToken,
   });
 
   if (bridge.mode === 'owner') {
