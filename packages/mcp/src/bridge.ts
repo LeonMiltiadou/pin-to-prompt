@@ -731,7 +731,7 @@ export function createBridgeServer(options: {
   return createBridgeServerContext(options).server;
 }
 
-export async function probeExistingBridge(host: string, port: number, token: string): Promise<boolean> {
+export async function probeExistingBridge(host: string, port: number, token: string, timeoutMs = 1500): Promise<boolean> {
   const challenge = crypto.randomBytes(16).toString('hex');
   const expectedProof = computeIdentifyProof(token, challenge);
 
@@ -742,7 +742,7 @@ export async function probeExistingBridge(host: string, port: number, token: str
         port,
         path: `/identify?challenge=${encodeURIComponent(challenge)}`,
         method: 'GET',
-        timeout: 1500,
+        signal: AbortSignal.timeout(timeoutMs),
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -772,10 +772,7 @@ export async function probeExistingBridge(host: string, port: number, token: str
       },
     );
 
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(false);
-    });
+    req.on('close', () => resolve(false));
     req.on('error', () => resolve(false));
     req.end();
   });

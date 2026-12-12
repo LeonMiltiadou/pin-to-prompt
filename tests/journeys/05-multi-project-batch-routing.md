@@ -43,6 +43,8 @@ You work on two local web apps at once (for example, a billing dashboard and an 
 13. Reload Site A and reopen Pin Mode -> confirm the target pill remembers the last-selected target for that origin.
 14. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the batch is still saved safely and the extension falls back to copying `Fix pins #<n>`.
 
+15. Stop the isolated daemon, keep the page open and wait for **Copy instead**. Restart the daemon with the same store and port while the webhook returns HTTP 500 for `/targets`. Click Send. Confirm the saved target is unavailable, no destination is selected and `status` shows no new batch. Choose **Local inbox** and send again. Check the copied batch number and confirm there was no new dispatch.
+
 ## Visual & UX Inspection Checklist
 - Inspect the Part A screenshot: verify the default dock looks completely uncluttered with no target picker element and the `#1` toast is crisp and unobstructed.
 - Inspect the Part B screenshot: verify the target picker pill and upward-opening dropdown menu align neatly with the dock, text does not clip awkwardly, status dots and subtitles are legible, and the menu never obscures the dock buttons.

@@ -149,7 +149,7 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
         font: 700 18px system-ui;
         box-shadow: 0 0 0 5px color-mix(in srgb, var(--signal) 10%, transparent);
       }
-      [data-state="waiting"] .icon {
+      :is([data-state="waiting"], [data-state="connecting"]) .icon {
         background: none;
         border: 3px solid #ffffff22;
         border-top-color: var(--signal);
@@ -164,6 +164,9 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
       code { display: inline-block; margin-top: 8px }
       .next { margin-top: 18px; color: #dbdbe3; font-size: 13px }
       main:not([data-state="paired"]) .next, main:not([data-state="error"]) .retry { display: none }
+      a { color: #ff9a79 }
+      button { font: inherit; font-weight: 650; color: #27140e; background: var(--signal); border: none; border-radius: 9px; padding: 9px 18px; cursor: pointer }
+      button:hover { background: #ff9977 }
       footer { margin-top: 30px; gap: 8px; padding: 14px; background: #17171b; border-top: 1px solid #ffffff14; font: 12px ui-monospace, monospace; color: #b0b0ba; overflow-wrap: anywhere }
       footer::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--signal) }
     </style>
@@ -183,10 +186,11 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
       </div>
       <h1 id="ptp-pair-title">Pairing extension…</h1>
       <p id="ptp-pair-message">Connecting Chrome to your local bridge.</p>
-      <div class="next">Start Pin Mode on a web page with <kbd>Alt+Shift+P</kbd></div>
+      <div class="next">Open or reload your coding agent, then press<br><kbd id="shortcut">Alt+Shift+P</kbd> on a web page.</div>
       <div class="help retry">For a fresh link, run<br><code>npx -y pin-to-prompt-mcp pair</code></div>
       <div id="ptp-pair-help" class="help" hidden>
-        Check that Pin-to-Prompt is installed and enabled in Chrome. Then run <code>npx -y pin-to-prompt-mcp pair</code>
+        <button type="button" id="retry">Retry pairing</button>
+        <p class="help">Link expired? Run<br><code>npx -y pin-to-prompt-mcp pair</code></p>
       </div>
       <footer id="ptp-pair-meta">${escapedUrl}</footer>
     </main>
@@ -198,6 +202,22 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
         var message = document.getElementById('ptp-pair-message');
         var icon = document.getElementById('ptp-pair-icon');
 
+        if (/Mac/.test(navigator.platform)) document.getElementById('shortcut').textContent = 'Option+Shift+P';
+
+        // Reload so Chrome injects the newly installed content script. The
+        // fragment stays in this tab and the original link is still single use.
+        document.getElementById('retry').onclick = async function () {
+          this.disabled = true;
+          try {
+            const response = await fetch('/pair', { cache: 'no-store' });
+            if (response.ok) return location.reload();
+          } catch {}
+          root.dataset.state = 'error';
+          help.hidden = true;
+          icon.textContent = '!';
+          title.textContent = 'Pairing link expired';
+          message.textContent = 'Start pairing again in your terminal.';
+        };
         setTimeout(function () {
           if (!root || root.getAttribute('data-state') !== 'waiting') return;
           if (!window.location.hash || window.location.hash.length < 17) {
@@ -206,9 +226,13 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
             if (title) title.textContent = 'Missing pairing code';
             if (message) message.textContent = 'This page needs a single-use link from your terminal.';
           } else if (help) {
+            root.dataset.state = 'missing';
+            icon.textContent = '?';
+            title.textContent = 'Extension not detected yet';
+            message.innerHTML = '<a href="https://pin-to-prompt.vercel.app/#install" target="_blank" rel="noopener noreferrer">Install Pin-to-Prompt in Chrome</a>, then return here and retry pairing.';
             help.hidden = false;
           }
-        }, 3000);
+        }, 1500);
       })();
     </script>
   </body>

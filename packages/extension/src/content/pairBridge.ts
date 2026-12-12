@@ -45,6 +45,7 @@ async function runAutoPair(): Promise<void> {
     Boolean(document.querySelector('#ptp-pair-root[data-pin-to-prompt-pair="1"]'));
   if (!isPairPage) return;
 
+  document.getElementById('ptp-pair-root')?.setAttribute('data-state', 'connecting');
   const rawHash = window.location.hash.replace(/^#/, '').trim();
   // Immediately strip the single-use nonce from the address bar and session history
   try {

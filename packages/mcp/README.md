@@ -2,7 +2,9 @@
 
 Local MCP server, universal agent auto-installer, and HTTP bridge for the [Pin-to-Prompt](https://github.com/LeonMiltiadou/pin-to-prompt) Chrome extension.
 
-## Quick Setup (All Agents + 1-Click Extension Pairing)
+## Quick setup
+
+[Install the Chrome extension](https://pin-to-prompt.vercel.app/#install), then run this command and reload your coding agent.
 
 ```bash
 npx -y pin-to-prompt-mcp init
@@ -25,6 +27,7 @@ Useful flags:
 | --- | --- |
 | `pin-to-prompt-mcp` | Default stdio MCP server + localhost bridge (`127.0.0.1:47832`) |
 | `pin-to-prompt-mcp init` | Configure all detected coding agents and pair the Chrome extension |
+| `pin-to-prompt-mcp status` | Check bridge health, token initialization, configured agents and open batches |
 | `pin-to-prompt-mcp pair` | Generate and open a fresh 60-second 1-click pairing link |
 | `pin-to-prompt-mcp --daemon` | Run persistent HTTP-only bridge + Streamable HTTP MCP at `/mcp` (no stdio) |
 | `pin-to-prompt-mcp --setup` | Print pairing token and manual config snippets |

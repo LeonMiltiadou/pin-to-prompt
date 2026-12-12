@@ -479,5 +479,32 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     } finally {
       await client.close();
     }
+
+    // Reconnect while the destination list fails. No new batch until an explicit choice.
+    await daemon.stop();
+    await expect(appPage.getByRole('button', { name: 'Copy instead' })).toBeVisible();
+    webhook.setFailDispatch(false);
+    webhook.setFailTargets(true);
+    daemon = await startBuiltDaemon({ port, storeDir, homeDir, targetsUrl: webhook.url, targetsToken: webhookSecret });
+    const send = appPage.locator('.ptp-send-btn');
+    await send.click();
+    await expect(trigger).toContainText('Choose target');
+    await expect(menu).toContainText('Saved target unavailable');
+    const local = menu.getByRole('option', { name: /Local inbox/ });
+    await expect(local).toHaveAttribute('aria-selected', 'false');
+    const top = (await menu.boundingBox())!.y - 20;
+    await appPage.screenshot({
+      path: test.info().outputPath('choose-target.png'), animations: 'disabled',
+      clip: { x: 190, y: top, width: 720, height: 640 - top },
+    });
+    const status = await runBuiltCli(['status', '--port', String(port)], {
+      HOME: homeDir, USERPROFILE: homeDir, PIN_TO_PROMPT_DIR: storeDir,
+    });
+    expect(status.stdout).toContain('Open batches: 2');
+    await local.click();
+    await send.click();
+    await expect(appPage.locator('.ptp-toast')).toContainText('Sent as #3');
+    expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Fix pins #3');
+    expect(webhook.dispatches).toHaveLength(1);
   });
 });
