@@ -70,17 +70,31 @@ export async function startBuiltDaemon(options: {
   port: number;
   storeDir: string;
   homeDir: string;
+  targetsUrl?: string;
+  targetsToken?: string;
 }): Promise<DaemonHandle> {
   assertBuiltArtifacts();
 
-  const proc = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(options.port)], {
-    env: {
-      ...process.env,
-      HOME: options.homeDir,
-      USERPROFILE: options.homeDir,
-      PIN_TO_PROMPT_DIR: options.storeDir,
-      PIN_TO_PROMPT_PORT: String(options.port),
-    },
+  const cliArgs = [MCP_CLI_PATH, '--daemon', '--port', String(options.port)];
+  if (options.targetsUrl) {
+    cliArgs.push('--targets-url', options.targetsUrl);
+  }
+  if (options.targetsToken) {
+    cliArgs.push('--targets-token', options.targetsToken);
+  }
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: options.homeDir,
+    USERPROFILE: options.homeDir,
+    PIN_TO_PROMPT_DIR: options.storeDir,
+    PIN_TO_PROMPT_PORT: String(options.port),
+  };
+  delete env.PIN_TO_PROMPT_TARGETS_URL;
+  delete env.PIN_TO_PROMPT_TARGETS_TOKEN;
+
+  const proc = spawn(process.execPath, cliArgs, {
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -367,11 +381,36 @@ const SAMPLE_APP_HTML = `<!doctype html>
   </body>
 </html>`;
 
-export async function startSampleAppServer(): Promise<SampleAppHandle> {
+export interface SampleAppOptions {
+  title?: string;
+  heading?: string;
+  subtitle?: string;
+  buttonLabel?: string;
+  darkHeading?: string;
+  path?: string;
+}
+
+function renderSampleAppHtml(options: SampleAppOptions = {}): string {
+  const title = options.title ?? 'Acme Billing Workspace';
+  const heading = options.heading ?? 'Billing &amp; Usage Overview';
+  const subtitle = options.subtitle ?? 'Billed annually — includes 25,000 automated runs per month.';
+  const buttonLabel = options.buttonLabel ?? 'Upgrade to Pro';
+  const darkHeading = options.darkHeading ?? 'Production API &amp; Webhooks';
+
+  return SAMPLE_APP_HTML.replace('<title>Acme Billing Workspace</title>', `<title>${title}</title>`)
+    .replace('<h1>Billing &amp; Usage Overview</h1>', `<h1>${heading}</h1>`)
+    .replace('Billed annually — includes 25,000 automated runs per month.', subtitle)
+    .replace('>Upgrade to Pro<', `>${buttonLabel}<`)
+    .replace('<h2>Production API &amp; Webhooks</h2>', `<h2>${darkHeading}</h2>`);
+}
+
+export async function startSampleAppServer(options: SampleAppOptions = {}): Promise<SampleAppHandle> {
+  const html = renderSampleAppHtml(options);
+  const routePath = options.path ?? '/billing';
   const server = http.createServer((_req, res) => {
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end(SAMPLE_APP_HTML);
+    res.end(html);
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -386,7 +425,123 @@ export async function startSampleAppServer(): Promise<SampleAppHandle> {
 
   return {
     port: addr.port,
-    url: `http://127.0.0.1:${addr.port}/billing`,
+    url: `http://127.0.0.1:${addr.port}${routePath}`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+export interface MockWebhookTarget {
+  id: string;
+  name: string;
+  subtitle?: string;
+  status?: string;
+}
+
+export interface RecordedDispatchRequest {
+  authorization?: string;
+  body: {
+    batchId: string;
+    targetId: string;
+    targetName?: string;
+    url: string;
+    origin: string;
+    title: string;
+    pinCount: number;
+    pins: Array<{
+      number: number;
+      note: string;
+      selector: string;
+      componentName?: string;
+    }>;
+  };
+}
+
+export interface MockTargetsWebhookHandle {
+  url: string;
+  port: number;
+  dispatches: RecordedDispatchRequest[];
+  setFailDispatch: (fail: boolean) => void;
+  setTargets: (targets: MockWebhookTarget[]) => void;
+  close: () => Promise<void>;
+}
+
+export async function startMockTargetsWebhookServer(options: {
+  targets: MockWebhookTarget[];
+  expectedToken?: string;
+}): Promise<MockTargetsWebhookHandle> {
+  let currentTargets = [...options.targets];
+  let failDispatch = false;
+  const dispatches: RecordedDispatchRequest[] = [];
+
+  const server = http.createServer((req, res) => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+    if (options.expectedToken && authHeader !== `Bearer ${options.expectedToken}`) {
+      res.statusCode = 401;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized webhook token' }));
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/targets') {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ targets: currentTargets }));
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/dispatch') {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        if (failDispatch) {
+          res.statusCode = 503;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: 'Simulated target adapter outage' }));
+          return;
+        }
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          dispatches.push({ authorization: authHeader, body: parsed });
+          const matched = currentTargets.find((t) => t.id === parsed.targetId);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: true, targetName: matched?.name ?? parsed.targetName }));
+        } catch {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end();
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') {
+    throw new Error('Mock targets webhook server failed to bind');
+  }
+
+  return {
+    port: addr.port,
+    url: `http://127.0.0.1:${addr.port}`,
+    dispatches,
+    setFailDispatch: (fail: boolean) => {
+      failDispatch = fail;
+    },
+    setTargets: (targets: MockWebhookTarget[]) => {
+      currentTargets = [...targets];
+    },
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

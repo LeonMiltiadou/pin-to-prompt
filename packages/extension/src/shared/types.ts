@@ -81,6 +81,33 @@ export interface LocalPin {
   element: ElementContext;
 }
 
+export interface DispatchTarget {
+  id: string;
+  name: string;
+  subtitle?: string;
+  status?: string;
+}
+
+export interface BridgeTargetsResult {
+  ok: boolean;
+  enabled: boolean;
+  targets: DispatchTarget[];
+  error?: string;
+}
+
+export interface SendPinsResult {
+  ok: boolean;
+  batchId?: string;
+  origin?: string;
+  count?: number;
+  captureId?: string;
+  pins?: Array<{ id: string; number: number; batchId?: string }>;
+  dispatched?: boolean;
+  targetName?: string;
+  dispatchError?: string;
+  error?: string;
+}
+
 export interface SendPinsPayload {
   url: string;
   title: string;
@@ -95,6 +122,8 @@ export interface SendPinsPayload {
     element: ElementContext;
   }>;
   redactions: RedactionBox[];
+  targetId?: string;
+  targetName?: string;
 }
 
 export type RuntimeMessage =
@@ -103,6 +132,9 @@ export type RuntimeMessage =
   | { type: 'GET_SETTINGS' }
   | { type: 'SAVE_SETTINGS'; settings: ExtensionSettings }
   | { type: 'BRIDGE_HEALTH'; settings?: ExtensionSettings }
+  | { type: 'GET_TARGETS' }
+  | { type: 'GET_ORIGIN_TARGET'; origin: string }
+  | { type: 'SET_ORIGIN_TARGET'; origin: string; targetId: string | null }
   | { type: 'PAIR_WITH_NONCE'; bridgeUrl: string; nonce: string }
   | { type: 'SEND_PINS'; payload: SendPinsPayload }
   | { type: 'GET_BRIDGE_PINS'; url?: string }

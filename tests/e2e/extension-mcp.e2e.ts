@@ -164,10 +164,13 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(appPage.locator('#pin-to-prompt-root .ptp-toast')).toBeHidden();
 
     // 10. Click Send to Agent (real captureVisibleTab + OffscreenCanvas compositing + POST /pins)
+    await expect(appPage.locator('#pin-to-prompt-root .ptp-target-picker')).toHaveCount(0);
     const sendBtn = appPage.locator('#pin-to-prompt-root .ptp-send-btn');
     await expect(sendBtn).toBeEnabled();
     await sendBtn.click();
-    await expect(appPage.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent 2 pins to agent');
+    await expect(appPage.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #1 · Copied "Fix pins #1"');
+    const autoCopiedPointer = await appPage.evaluate(() => navigator.clipboard.readText());
+    expect(autoCopiedPointer).toBe('Fix pins #1');
 
     // 11. Verify /mcp enforces auth (401 without valid auth) and rejects evil cross-origin (403)
     const unauthMcp = await fetch(`${daemon.baseUrl}/mcp`, {

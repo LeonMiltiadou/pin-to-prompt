@@ -421,15 +421,183 @@ export const OVERLAY_CSS = `
   justify-content: center;
 }
 
-.ptp-dock-btn.is-success {
+.ptp-dock-btn.is-success,
+.ptp-dock-btn.is-success:disabled {
   background: #10b981;
   color: #ffffff;
+  opacity: 1;
+}
+
+/* Opt-in target picker (rendered only when bridge targets webhook is enabled) */
+.ptp-target-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ptp-target-trigger {
+  max-width: 176px;
+  padding: 0 9px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.ptp-target-trigger.is-targeted {
+  background: rgba(240, 90, 40, 0.18);
+  border-color: rgba(240, 90, 40, 0.45);
+  color: #fed7aa;
+}
+
+.ptp-target-trigger.is-targeted:hover:not(:disabled) {
+  background: rgba(240, 90, 40, 0.26);
+}
+
+.ptp-target-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
+.ptp-target-chevron {
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: transform 120ms ease;
+}
+
+.ptp-target-picker.is-open .ptp-target-chevron {
+  transform: rotate(180deg);
+}
+
+.ptp-target-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  min-width: 248px;
+  max-width: 310px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.98);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.25);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 30;
+}
+
+.ptp-target-menu.is-open {
+  display: flex;
+}
+
+.ptp-target-menu.is-below {
+  bottom: auto;
+  top: calc(100% + 10px);
+}
+
+.ptp-target-menu-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 4px 6px;
+}
+
+.ptp-target-option {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #f8fafc;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: inherit;
+  transition: background-color 100ms ease;
+}
+
+.ptp-target-option:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ptp-target-option.is-selected {
+  background: rgba(240, 90, 40, 0.18);
+}
+
+.ptp-target-option-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ptp-target-option-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ptp-target-option-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ptp-target-option-sub {
+  font-size: 11px;
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ptp-target-option-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.ptp-target-option-dot.is-live {
+  background: #10b981;
+}
+
+.ptp-target-option-dot.is-idle {
+  background: #f59e0b;
+}
+
+.ptp-target-option-check {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fb923c;
+  flex-shrink: 0;
+  line-height: 1.4;
+}
+
+.ptp-target-empty {
+  padding: 6px 9px;
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.35;
 }
 
 .ptp-toast {
   position: fixed;
   right: 20px;
   bottom: 72px;
+  max-width: min(460px, calc(100vw - 40px));
   padding: 7px 12px;
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.96);

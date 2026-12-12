@@ -5,10 +5,163 @@ import { BRIDGE_HOST, SERVER_VERSION, verifyToken } from './config.js';
 import { PairingManager, renderPairingPageHtml } from './pairing.js';
 import { createPinMcpServer } from './server.js';
 import type { PinStore } from './store.js';
-import type { PinStatus, PinSubmissionInput } from './types.js';
+import type {
+  DispatchTarget,
+  DispatchWebhookPayload,
+  PinStatus,
+  PinSubmissionInput,
+  TargetsResponse,
+} from './types.js';
 
 const MAX_BODY_BYTES = 24 * 1024 * 1024; // 24 MB ceiling for JSON + base64 PNG
 const IDENTIFY_CHALLENGE_RE = /^[a-f0-9]{16,128}$/i;
+const TARGETS_FETCH_TIMEOUT_MS = 2_000;
+const DISPATCH_POST_TIMEOUT_MS = 3_000;
+
+function sanitizeTargetList(raw: unknown): DispatchTarget[] | null {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { targets?: unknown }).targets)
+      ? (raw as { targets: unknown[] }).targets
+      : null;
+  if (!list) return null;
+
+  const targets: DispatchTarget[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!id || !name) continue;
+    const subtitle = typeof rec.subtitle === 'string' && rec.subtitle.trim() ? rec.subtitle.trim() : undefined;
+    const status = typeof rec.status === 'string' && rec.status.trim() ? rec.status.trim() : undefined;
+    targets.push({
+      id,
+      name,
+      ...(subtitle ? { subtitle } : {}),
+      ...(status ? { status } : {}),
+    });
+  }
+  return targets;
+}
+
+async function fetchTargetsFromWebhook(targetsUrl: string, targetsToken?: string): Promise<TargetsResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TARGETS_FETCH_TIMEOUT_MS);
+
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (targetsToken) {
+      headers.Authorization = `Bearer ${targetsToken}`;
+    }
+
+    const res = await fetch(`${targetsUrl}/targets`, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return {
+        enabled: true,
+        targets: [],
+        error: `Targets webhook returned HTTP ${res.status}`,
+      };
+    }
+
+    const parsed = (await res.json()) as unknown;
+    const targets = sanitizeTargetList(parsed);
+    if (!targets) {
+      return {
+        enabled: true,
+        targets: [],
+        error: 'Targets webhook returned an invalid payload',
+      };
+    }
+
+    return { enabled: true, targets };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      enabled: true,
+      targets: [],
+      error: isAbort
+        ? 'Targets webhook timed out'
+        : err instanceof Error
+          ? err.message
+          : 'Could not reach targets webhook',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchBatchToWebhook(
+  targetsUrl: string,
+  targetsToken: string | undefined,
+  payload: DispatchWebhookPayload,
+): Promise<{ dispatched: boolean; targetName?: string; dispatchError?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DISPATCH_POST_TIMEOUT_MS);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (targetsToken) {
+      headers.Authorization = `Bearer ${targetsToken}`;
+    }
+
+    const res = await fetch(`${targetsUrl}/dispatch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const detail = text.trim().slice(0, 120);
+      return {
+        dispatched: false,
+        dispatchError: detail
+          ? `Dispatch webhook returned HTTP ${res.status}: ${detail}`
+          : `Dispatch webhook returned HTTP ${res.status}`,
+      };
+    }
+
+    let resolvedTargetName = payload.targetName;
+    try {
+      const data = (await res.json()) as { targetName?: unknown };
+      if (!resolvedTargetName && typeof data?.targetName === 'string' && data.targetName.trim()) {
+        resolvedTargetName = data.targetName.trim();
+      }
+    } catch {
+      // 2xx with empty/non-JSON body is fine
+    }
+
+    return {
+      dispatched: true,
+      ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+    };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      dispatched: false,
+      dispatchError: isAbort
+        ? 'Dispatch webhook timed out'
+        : err instanceof Error
+          ? err.message
+          : 'Could not reach dispatch webhook',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function computeIdentifyProof(token: string, challenge: string): string {
   return crypto.createHmac('sha256', token).update(`pin-to-prompt-identify:${challenge}`).digest('hex');
@@ -28,6 +181,8 @@ export interface StartBridgeOptions {
   port: number;
   host?: string;
   pairing?: PairingManager;
+  targetsUrl?: string;
+  targetsToken?: string;
 }
 
 export function isExtensionOrigin(origin: string | undefined): boolean {
@@ -180,10 +335,14 @@ export function createBridgeServerContext(options: {
   port: number;
   host?: string;
   pairing?: PairingManager;
+  targetsUrl?: string;
+  targetsToken?: string;
 }): BridgeServerContext {
   const { store, token } = options;
   const host = options.host || BRIDGE_HOST;
   const pairing = options.pairing ?? new PairingManager();
+  const targetsUrl = options.targetsUrl?.trim() ? options.targetsUrl.trim().replace(/\/+$/, '') : undefined;
+  const targetsToken = options.targetsToken?.trim() || undefined;
   const activeTransports = new Set<StreamableHTTPServerTransport>();
 
   const server = http.createServer(async (req, res) => {
@@ -419,10 +578,21 @@ export function createBridgeServerContext(options: {
             service: 'pin-to-prompt-mcp',
             version: SERVER_VERSION,
             port: actualPort,
+            targetsEnabled: Boolean(targetsUrl),
             ...stats,
           },
           origin,
         );
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/targets') {
+        if (!targetsUrl) {
+          sendJson(res, 200, { enabled: false, targets: [] } satisfies TargetsResponse, origin);
+          return;
+        }
+        const targetsResponse = await fetchTargetsFromWebhook(targetsUrl, targetsToken);
+        sendJson(res, 200, targetsResponse, origin);
         return;
       }
 
@@ -447,22 +617,58 @@ export function createBridgeServerContext(options: {
         const status: PinStatus | 'all' =
           statusParam === 'open' || statusParam === 'resolved' || statusParam === 'all' ? statusParam : 'all';
         const urlFilter = reqUrl.searchParams.get('url') || undefined;
-        const { pins } = store.getPins({ status, url: urlFilter });
-        sendJson(res, 200, { ok: true, pins }, origin);
+        const batchIdFilter = reqUrl.searchParams.get('batchId') || undefined;
+        const { pins } = store.getPins({ status, url: urlFilter, batchId: batchIdFilter });
+        const openBatches = store.getBatchSummaries('open');
+        sendJson(res, 200, { ok: true, pins, openBatches }, origin);
         return;
       }
 
       if (req.method === 'POST' && pathname === '/pins') {
         const body = (await readJsonBody(req)) as PinSubmissionInput;
         const result = store.addSubmission(body);
+        const requestedTargetId =
+          typeof body?.targetId === 'string' && body.targetId.trim() ? body.targetId.trim() : undefined;
+
+        let dispatchResult: { dispatched: boolean; targetName?: string; dispatchError?: string } | undefined;
+        if (requestedTargetId && targetsUrl) {
+          const dispatchPayload: DispatchWebhookPayload = {
+            batchId: result.batchId,
+            targetId: requestedTargetId,
+            ...(result.batch.targetName ? { targetName: result.batch.targetName } : {}),
+            url: result.batch.url,
+            origin: result.origin,
+            title: result.batch.title,
+            pinCount: result.pins.length,
+            pins: result.pins.map((p) => ({
+              number: p.number,
+              note: p.note,
+              selector: p.element.selector,
+              ...(p.element.componentName ? { componentName: p.element.componentName } : {}),
+            })),
+          };
+          dispatchResult = await dispatchBatchToWebhook(targetsUrl, targetsToken, dispatchPayload);
+        }
+
+        const resolvedTargetName = dispatchResult?.targetName ?? result.batch.targetName;
+
         sendJson(
           res,
           201,
           {
             ok: true,
+            batchId: result.batchId,
+            origin: result.origin,
             captureId: result.captureId,
             count: result.pins.length,
             pins: result.pins,
+            ...(dispatchResult
+              ? {
+                  dispatched: dispatchResult.dispatched,
+                  ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                  ...(dispatchResult.dispatchError ? { dispatchError: dispatchResult.dispatchError } : {}),
+                }
+              : {}),
           },
           origin,
         );
@@ -470,8 +676,14 @@ export function createBridgeServerContext(options: {
       }
 
       if (req.method === 'POST' && pathname === '/pins/resolve') {
-        const body = (await readJsonBody(req)) as { pinIds?: string[]; all?: boolean; resolution?: string };
+        const body = (await readJsonBody(req)) as {
+          batchId?: string;
+          pinIds?: string[];
+          all?: boolean;
+          resolution?: string;
+        };
         const result = store.resolvePins({
+          batchId: typeof body?.batchId === 'string' ? body.batchId : undefined,
           pinIds: Array.isArray(body?.pinIds) ? body.pinIds : undefined,
           all: Boolean(body?.all),
           resolution: typeof body?.resolution === 'string' ? body.resolution : undefined,
@@ -481,7 +693,8 @@ export function createBridgeServerContext(options: {
       }
 
       if (req.method === 'DELETE' && pathname === '/pins') {
-        const result = store.clearPins();
+        const batchId = reqUrl.searchParams.has('batchId') ? (reqUrl.searchParams.get('batchId') ?? '') : undefined;
+        const result = store.clearPins({ batchId });
         sendJson(res, 200, { ok: true, ...result }, origin);
         return;
       }
@@ -512,6 +725,8 @@ export function createBridgeServer(options: {
   port: number;
   host?: string;
   pairing?: PairingManager;
+  targetsUrl?: string;
+  targetsToken?: string;
 }): http.Server {
   return createBridgeServerContext(options).server;
 }
@@ -639,6 +854,8 @@ export async function startBridge(options: StartBridgeOptions): Promise<BridgeHa
     port: options.port,
     host,
     pairing: options.pairing,
+    targetsUrl: options.targetsUrl,
+    targetsToken: options.targetsToken,
   });
 
   return new Promise((resolve, reject) => {

@@ -1,13 +1,17 @@
 import {
   type BridgeHealthResult,
+  type BridgeTargetsResult,
+  type DispatchTarget,
   type ExtensionSettings,
   type RuntimeMessage,
   type SendPinsPayload,
+  type SendPinsResult,
 } from '../shared/types';
 import { isLoopbackBridgeUrl, normalizeServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot } from './compositor';
 
 const STORAGE_KEY = 'pinToPromptSettings';
+const ORIGIN_TARGET_KEY_PREFIX = 'pinToPromptOriginTarget:';
 
 async function loadSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.local.get(STORAGE_KEY);
@@ -124,10 +128,60 @@ async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
   return tabs[0] ?? null;
 }
 
+async function loadOriginTarget(origin: string): Promise<string | null> {
+  if (!origin) return null;
+  const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
+  const result = await chrome.storage.local.get(key);
+  const val = result[key];
+  return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
+
+async function saveOriginTarget(origin: string, targetId: string | null): Promise<void> {
+  if (!origin) return;
+  const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
+  if (targetId && targetId.trim()) {
+    await chrome.storage.local.set({ [key]: targetId.trim() });
+  } else {
+    await chrome.storage.local.remove(key);
+  }
+}
+
+async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
+  const settings = await loadSettings();
+  if (!settings.token) {
+    return { ok: false, enabled: false, targets: [] };
+  }
+
+  try {
+    const res = await fetch(`${settings.serverUrl}/targets`, {
+      method: 'GET',
+      headers: {
+        'X-Pin-Token': settings.token,
+      },
+    });
+    if (!res.ok) {
+      return { ok: false, enabled: false, targets: [] };
+    }
+    const data = (await res.json()) as {
+      enabled?: boolean;
+      targets?: DispatchTarget[];
+      error?: string;
+    };
+    return {
+      ok: true,
+      enabled: Boolean(data.enabled),
+      targets: Array.isArray(data.targets) ? data.targets : [],
+      ...(typeof data.error === 'string' ? { error: data.error } : {}),
+    };
+  } catch {
+    return { ok: false, enabled: false, targets: [] };
+  }
+}
+
 async function handleSendPins(
   payload: SendPinsPayload,
   tab: chrome.tabs.Tab | undefined,
-): Promise<{ ok: boolean; count?: number; captureId?: string; error?: string }> {
+): Promise<SendPinsResult> {
   const settings = await loadSettings();
   if (!settings.token) {
     return { ok: false, error: 'Missing pairing token. Open the Pin-to-Prompt popup to connect.' };
@@ -162,6 +216,8 @@ async function handleSendPins(
       viewport: payload.viewport,
       consoleErrors: payload.consoleErrors,
       screenshotDataUrl,
+      ...(payload.targetId ? { targetId: payload.targetId } : {}),
+      ...(payload.targetName ? { targetName: payload.targetName } : {}),
       pins: payload.pins.map((p) => ({
         id: p.id,
         number: p.number,
@@ -179,8 +235,30 @@ async function handleSendPins(
     return { ok: false, error: `Bridge rejected submission (${response.status}): ${errText.slice(0, 120)}` };
   }
 
-  const json = (await response.json()) as { ok: boolean; count?: number; captureId?: string };
-  return { ok: Boolean(json.ok), count: json.count, captureId: json.captureId };
+  const json = (await response.json()) as {
+    ok: boolean;
+    batchId?: string;
+    origin?: string;
+    count?: number;
+    captureId?: string;
+    pins?: Array<{ id: string; number: number; batchId?: string }>;
+    dispatched?: boolean;
+    targetName?: string;
+    dispatchError?: string;
+  };
+  return {
+    ok: Boolean(json.ok),
+    batchId: json.batchId,
+    origin: json.origin,
+    count: json.count,
+    captureId: json.captureId,
+    pins: Array.isArray(json.pins)
+      ? json.pins.map((p) => ({ id: p.id, number: p.number, ...(p.batchId ? { batchId: p.batchId } : {}) }))
+      : undefined,
+    dispatched: json.dispatched,
+    targetName: json.targetName,
+    dispatchError: json.dispatchError,
+  };
 }
 
 async function handlePairWithNonce(
@@ -312,6 +390,24 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
       case 'BRIDGE_HEALTH': {
         const health = await checkBridgeHealth(message.settings);
         sendResponse(health);
+        return;
+      }
+
+      case 'GET_TARGETS': {
+        const targets = await fetchBridgeTargets();
+        sendResponse(targets);
+        return;
+      }
+
+      case 'GET_ORIGIN_TARGET': {
+        const targetId = await loadOriginTarget(message.origin);
+        sendResponse({ targetId });
+        return;
+      }
+
+      case 'SET_ORIGIN_TARGET': {
+        await saveOriginTarget(message.origin, message.targetId);
+        sendResponse({ ok: true });
         return;
       }
 

@@ -1,0 +1,48 @@
+# Journey 05 — Multi-Project Batch Routing & Opt-In Targets Webhook
+
+## Persona & Goal
+You work on two local web apps at once (for example, a billing dashboard and an analytics studio) with separate AI coding sessions open. You want every **Send to Agent** click to stay cleanly isolated as its own numbered batch (`#1`, `#2`, ...), auto-copy a short `Fix pins #<n>` pointer for zero-clutter standard use, and optionally unlock a live target selector pill when `--targets-url` is configured for an external IDE or orchestrator webhook.
+
+## Environment Setup (Isolated)
+1. Ensure the repo is freshly built: `npm run build:all`.
+2. Allocate ephemeral ports (never `47832`) and isolated temporary `PIN_TO_PROMPT_DIR` and `HOME` directories.
+3. Launch two local sample pages on separate localhost ports (`http://127.0.0.1:<PORT_A>/billing` and `http://127.0.0.1:<PORT_B>/analytics`).
+4. Launch real Chromium with `--load-extension=<abs>/packages/extension/dist`.
+
+## Steps to Execute
+
+### Part A — Default Zero-Clutter Multi-Project Batch Isolation (No Webhook)
+1. Start the built daemon **without** `--targets-url`:
+   `node packages/mcp/dist/cli.js --daemon --port <PORT>`
+2. Pair the unpacked extension via `pin-to-prompt-mcp pair --no-open --port <PORT>`.
+3. Open Site A, enable Pin Mode, and visually confirm the floating dock has **no** target dropdown or extra controls.
+4. Drop a pin on Site A, click **Send to Agent**, and confirm:
+   - The toast shows `Sent as #1 · Copied "Fix pins #1"`.
+   - Clipboard contains `Fix pins #1`.
+   - Capture a screenshot of the default dock + `#1` toast.
+5. Open Site B in a second tab, enable Pin Mode, drop a pin, click **Send to Agent**, and confirm `Sent as #2 · Copied "Fix pins #2"` plus clipboard `Fix pins #2`.
+6. Connect a real Streamable HTTP MCP client to `http://127.0.0.1:<PORT>/mcp`:
+   - Call unfiltered `get_pins()` -> confirm it returns a compact **open batches directory** listing `#1` and `#2` with **no** mixed screenshots attached.
+   - Call `get_pins({ batchId: "#1" })` -> confirm it returns ONLY Site A's pin details + Site A's annotated PNG.
+   - Call `resolve_pins({ batchId: "#1", resolution: "..." })` -> confirm Site A's pin turns green resolved while Site B's pin stays open.
+   - Call unfiltered `get_pins()` again -> now that only `#2` is open, confirm it returns `#2` directly with its screenshot in one call.
+
+### Part B — Opt-In Generic Targets & Dispatch Webhook (`--targets-url`)
+7. Stop the Part A daemon cleanly (`SIGTERM`) so the same isolated `--port <PORT>` and `PIN_TO_PROMPT_DIR` can be reused.
+8. Start a local webhook HTTP server implementing `GET /targets` and `POST /dispatch` (requiring `Authorization: Bearer <SECRET>`).
+9. Restart the built daemon on the same isolated `--port <PORT>` and `PIN_TO_PROMPT_DIR` with `--targets-url http://127.0.0.1:<WEBHOOK_PORT> --targets-token <SECRET>`:
+   `node packages/mcp/dist/cli.js --daemon --port <PORT> --targets-url http://127.0.0.1:<WEBHOOK_PORT> --targets-token <SECRET>`
+10. Open Site A, activate Pin Mode, and confirm a compact target selector pill appears right beside **Send** (defaulting to **Local inbox**).
+11. Click the target pill to open the dropdown menu:
+    - Confirm **Local inbox (copy #id)** and the live targets from `GET /targets` render cleanly with readable contrast and subtitles.
+    - Capture a screenshot of the open target picker dropdown over the live page.
+12. Pick a live target, drop a pin, click **Send**, and confirm:
+    - The toast shows `Sent #<n> → <Target Name>`.
+    - The webhook received `POST /dispatch` with `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }`.
+    - The batch is also stored in `PinStore` and readable via `get_pins({ batchId })`.
+13. Reload Site A and reopen Pin Mode -> confirm the target pill remembers the last-selected target for that origin.
+14. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the batch is still saved safely and the extension falls back to copying `Fix pins #<n>`.
+
+## Visual & UX Inspection Checklist
+- Inspect the Part A screenshot: verify the default dock looks completely uncluttered with no target picker element and the `#1` toast is crisp and unobstructed.
+- Inspect the Part B screenshot: verify the target picker pill and upward-opening dropdown menu align neatly with the dock, text does not clip awkwardly, status dots and subtitles are legible, and the menu never obscures the dock buttons.

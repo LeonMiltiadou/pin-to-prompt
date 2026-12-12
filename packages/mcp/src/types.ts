@@ -40,6 +40,7 @@ export interface ConsoleErrorEntry {
 
 export interface PinRecord {
   id: string;
+  batchId?: string;
   number: number;
   note: string;
   status: PinStatus;
@@ -54,6 +55,33 @@ export interface PinRecord {
   captureId?: string;
 }
 
+export interface BatchRecord {
+  id: string;
+  number: number;
+  origin: string;
+  url: string;
+  title: string;
+  createdAt: string;
+  captureId?: string;
+  targetId?: string;
+  targetName?: string;
+}
+
+export interface BatchSummary {
+  id: string;
+  number: number;
+  origin: string;
+  url: string;
+  title: string;
+  createdAt: string;
+  openCount: number;
+  resolvedCount: number;
+  totalCount: number;
+  previewNote: string;
+  targetId?: string;
+  targetName?: string;
+}
+
 export interface CaptureRecord {
   id: string;
   url: string;
@@ -65,6 +93,8 @@ export interface CaptureRecord {
 
 export interface PinStoreData {
   version: 1;
+  nextBatchNumber: number;
+  batches: Record<string, BatchRecord>;
   pins: PinRecord[];
   captures: Record<string, CaptureRecord>;
 }
@@ -83,6 +113,37 @@ export interface PinSubmissionInput {
   pins: IncomingPinInput[];
   consoleErrors?: ConsoleErrorEntry[];
   screenshotDataUrl?: string;
+  targetId?: string;
+  targetName?: string;
+}
+
+export interface DispatchTarget {
+  id: string;
+  name: string;
+  subtitle?: string;
+  status?: string;
+}
+
+export interface TargetsResponse {
+  enabled: boolean;
+  targets: DispatchTarget[];
+  error?: string;
+}
+
+export interface DispatchWebhookPayload {
+  batchId: string;
+  targetId: string;
+  targetName?: string;
+  url: string;
+  origin: string;
+  title: string;
+  pinCount: number;
+  pins: Array<{
+    number: number;
+    note: string;
+    selector: string;
+    componentName?: string;
+  }>;
 }
 
 export interface BridgeConfig {
