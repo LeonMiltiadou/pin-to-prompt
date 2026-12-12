@@ -42,6 +42,197 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     removeDirSafe(tempRoot);
   });
 
+  async function pairedTallPage() {
+    sampleApp = await startSampleAppServer();
+    daemon = await startBuiltDaemon({ port: await getFreePort(), storeDir: tempRoot + '/store', homeDir: tempRoot });
+    browser = await launchChromiumWithExtension(tempRoot + '/profile');
+    const { context, extensionId } = browser;
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+    await expect(popup.locator('#status-badge')).toHaveText('Not paired');
+    const pair = await fetch(daemon.baseUrl + '/pair/create', {
+      method: 'POST', headers: { 'X-Pin-Token': daemon.token },
+    });
+    const pairing = await context.newPage();
+    await pairing.goto((await pair.json()).pairUrl);
+    await expect(pairing.locator('#ptp-pair-root')).toHaveAttribute('data-state', 'paired');
+    await pairing.close();
+    await popup.reload();
+    await expect(popup.locator('#status-badge')).toHaveText('Connected');
+
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 940, height: 370 });
+    await page.goto(sampleApp.url);
+    await page.addStyleTag({ content: `
+      .shell { height: 2400px; grid-template-rows: auto 1fr auto; padding: 48px 28px }
+      .dark-card { grid-row: 3 }
+      .light-card { padding: 44px 32px }
+      .cta-group { flex-direction: column; margin-top: 0 }
+      #trigger-error-btn { display: none }
+    ` });
+    await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' }));
+    await expect(page.locator('.ptp-dot.is-connected')).toBeVisible();
+    return { page, daemon, sampleApp };
+  }
+
+  test('Keep four views, reuse nearby pins and retain the fifth view as text', async () => {
+    const { page, daemon } = await pairedTallPage();
+    const note = page.getByRole('textbox', { name: 'Pin note' });
+    for (const [index, y] of [0, 30, 430, 860, 1290, 1720].entries()) {
+      await page.evaluate(y => window.scrollTo(0, y), y);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(y);
+      if (index >= 2) await expect(page.locator('.ptp-pin')).toHaveCount(0);
+      await page.mouse.click(index === 1 ? 300 : 180, 118);
+      await note.fill(`Review section ${index + 1}`);
+      await note.press('Enter');
+      await expect(page.locator('.ptp-count')).toHaveText(index ? `${index + 1} pins` : '1 pin');
+      await expect(page.locator('.ptp-count')).not.toHaveAttribute('aria-busy', 'true');
+    }
+    await expect(page.locator('.ptp-toast')).toContainText('notes only');
+    await page.locator('.ptp-send-btn').click();
+    await expect(page.locator('.ptp-toast')).toContainText('Sent as #1');
+    const client = new Client({ name: 'capture-limit', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
+      requestInit: { headers: { Authorization: 'Bearer ' + daemon.token } },
+    }));
+    try {
+      const result = await client.callTool({ name: 'get_pins', arguments: { batchId: '#1' } });
+      const [report, ...images] = result.content as Array<{ text: string; type: string }>;
+      expect(images.map(image => image.type)).toEqual(['image', 'image', 'image', 'image']);
+      expect(report.text).toContain('Screenshot 1 (Batch #1): Pin #1, Pin #2');
+      expect(report.text).toContain('Screenshot 4 (Batch #1): Pin #5');
+      expect(report.text).toContain('Review section 6');
+      expect(report.text).not.toContain('Failed network requests:');
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('Drag a region, scroll to the footer and send two redacted views with private request diagnostics', async () => {
+    const { page, sampleApp, daemon } = await pairedTallPage();
+    const results = await page.evaluate(async () => {
+      for (let i = 0; i < 4; i++) await fetch('/api/old-' + i);
+      const response = await fetch('/api/broken?token=super-secret-value#private-fragment', {
+        headers: { 'X-Test': 'private-header' },
+      });
+      const xhr = new XMLHttpRequest();
+      const status = await new Promise<number>(resolve => {
+        xhr.open('POST', '/api/denied?key=private-query');
+        xhr.onload = () => resolve(xhr.status);
+        xhr.send('private-payload');
+      });
+      const rejection = await fetch('/api/disconnect?private-query').catch(error => error.name);
+      return [response.status, await response.text(), status, rejection];
+    });
+    expect(results).toEqual([500, 'private-body', 403, 'TypeError']);
+
+    const { mouse } = page;
+    const note = page.getByRole('textbox', { name: 'Pin note' });
+    await mouse.move(44, 75);
+    await mouse.down();
+    await mouse.move(470, 167, { steps: 6 });
+    await expect(page.locator('.ptp-region')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await mouse.up();
+    await expect(note).toBeHidden();
+    await mouse.move(470, 167);
+    await mouse.down();
+    await mouse.move(44, 75, { steps: 6 });
+    await mouse.up();
+    await note.fill('Give the heading and billing note more breathing room.');
+    await expect(page.locator('.ptp-popover-tag')).toContainText('Region');
+    await expect(page.locator('#pin-to-prompt-root')).not.toHaveAttribute('data-capture', '');
+    await page.screenshot({ path: test.info().outputPath('region.png'), animations: 'disabled',
+      clip: { x: 8, y: 12, width: 920, height: 242 } });
+    await note.press('Enter');
+    await page.getByRole('button', { name: 'Edit pin 1' }).click();
+    await expect(note).toHaveValue(/breathing room/);
+    await note.press('Escape');
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await expect(page.locator('.ptp-pin')).toHaveCount(0);
+    await page.locator('#dark-webhook-btn').click();
+    await note.fill('Increase contrast on this footer action.');
+    await note.press('Enter');
+    const secret = (await page.locator('#secret-api-key').boundingBox())!;
+    await page.locator('.ptp-blur-btn').click();
+    await mouse.move(secret.x - 4, secret.y - 4);
+    await mouse.down();
+    await mouse.move(secret.x + secret.width + 4, secret.y + secret.height + 4, { steps: 5 });
+    await mouse.up();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.ptp-redact-box')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Send to Agent' }).click();
+    await expect(page.locator('.ptp-toast')).toContainText('Sent as #1');
+
+    const client = new Client({ name: 'region-journey', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
+      requestInit: { headers: { Authorization: 'Bearer ' + daemon.token } },
+    }));
+    try {
+      const result = await client.callTool({ name: 'get_pins', arguments: {} });
+      const [report, ...images] = result.content as Array<{ text: string; type: string; mimeType: string; data: string }>;
+      expect(report.text).toContain('**Region:** 426 × 92 px at viewport (44, 75), page (44, 75)');
+      expect(report.text).toContain('Billing & Usage Overview');
+      expect(report.text).toContain('#pricing-note');
+      expect(report.text).toContain('Screenshot 1 (Batch #1): Pin #1');
+      expect(report.text).toContain('Screenshot 2 (Batch #1): Pin #2');
+      expect(report.text).toContain('Failed network requests:');
+      const origin = new URL(sampleApp.url).origin;
+      expect(report.text).toContain(`GET ${origin}/api/broken (500)`);
+      expect(report.text).toContain(`POST ${origin}/api/denied (403)`);
+      expect(report.text).toContain(`GET ${origin}/api/disconnect (network failure)`);
+      expect(report.text).not.toContain('old-0');
+      expect(report.text.match(/\/api\//g)).toHaveLength(5);
+      expect(JSON.stringify(result)).not.toContain('super-secret-value');
+      expect(JSON.stringify(result)).not.toContain('private-');
+      expect(images).toHaveLength(2);
+      expect(images[0].data !== images[1].data).toBe(true);
+      for (const [index, image] of images.entries()) {
+        expect(image.type).toBe('image');
+        expect(image.mimeType).toBe('image/png');
+        const png = Buffer.from(image.data, 'base64');
+        expect(png.length).toBeGreaterThan(5000);
+        writeFileSync(test.info().outputPath(index ? 'bottom.png' : 'top.png'), png);
+        const pixels = await page.evaluate(async data => {
+          const img = new Image();
+          img.src = 'data:image/png;base64,' + data;
+          await img.decode();
+          const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d')!;
+          ctx.drawImage(img, 0, 0);
+          const count = (x: number, y: number, w: number, h: number, color: 'coral' | 'amber') => {
+            const rgba = ctx.getImageData(x, y, w, h).data;
+            let n = 0;
+            for (let i = 0; i < rgba.length; i += 4) {
+              if (color === 'coral' ? rgba[i] === 255 && rgba[i+1] === 128 && rgba[i+2] === 91
+                : rgba[i] > 190 && rgba[i+1] > 110 && rgba[i+1] < 200 && rgba[i+2] < 60) n++;
+            }
+            return n;
+          };
+          return {
+            badge: count(31, 62, 26, 26, 'coral'),
+            line: count(65, 74, 390, 2, 'coral'),
+            footer: count(600, 0, 300, 240, 'coral'),
+            redaction: count(0, 160, 500, 165, 'amber'),
+          };
+        }, image.data);
+        if (!index) {
+          expect(pixels.badge).toBeGreaterThan(250);
+          expect(pixels.line).toBeGreaterThan(300);
+          expect(pixels.line).toBeLessThan(600);
+          expect(pixels.footer + pixels.redaction).toBe(0);
+        } else {
+          expect(pixels.badge + pixels.line).toBe(0);
+          expect(pixels.footer).toBeGreaterThan(250);
+          expect(pixels.redaction).toBeGreaterThan(100);
+        }
+      }
+      const clear = await client.callTool({ name: 'clear_pins', arguments: { batchId: '#1' } });
+      expect(JSON.stringify(clear)).toContain('2 screenshot captures');
+    } finally {
+      await client.close();
+    }
+  });
+
   test('1-click /pair#<nonce>, Pin Mode + Esc cancel + redaction + Send to Agent -> Streamable HTTP MCP get_pins/resolve_pins/clear_pins + standalone Copy', async () => {
     const port = await getFreePort();
     const homeDir = `${tempRoot}/home`;
@@ -421,7 +612,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await popupPage.locator('#connection summary').click();
     await popupPage.locator('#token-input').fill('wrong-token-value');
     await popupPage.locator('#save-btn').click();
-    await expect(popupPage.locator('#status-badge')).toHaveText('Invalid token');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Token mismatch');
 
     await popupPage.locator('#server-url').fill(daemon.baseUrl);
     await popupPage.locator('#token-input').fill(daemon.token);

@@ -4,6 +4,7 @@ const statusBadge = document.getElementById('status-badge') as HTMLSpanElement;
 const toggleBtn = document.getElementById('toggle-btn') as HTMLButtonElement;
 const toggleLabel = document.getElementById('toggle-label') as HTMLSpanElement;
 const pageHint = document.getElementById('page-hint') as HTMLParagraphElement;
+const defaultHint = pageHint.textContent;
 const countsRow = document.getElementById('counts-row') as HTMLDivElement;
 const openCountEl = document.getElementById('open-count') as HTMLElement;
 const resolvedCountEl = document.getElementById('resolved-count') as HTMLElement;
@@ -26,9 +27,16 @@ function renderHealth(health: BridgeHealthResult): void {
   const connected = health.status === 'connected';
   statusBadge.className = `badge is-${health.status}`;
   statusBadge.textContent = {
-    connected: 'Connected', unauthorized: 'Invalid token', unconfigured: 'Not paired', offline: 'Offline',
+    connected: 'Connected', unauthorized: 'Token mismatch', unconfigured: 'Not paired', offline: 'Paired · Waiting',
   }[health.status];
-  connectionLabel.textContent = connected ? 'Connection settings' : 'Manual / Remote HTTPS bridge';
+  if (!toggleBtn.disabled) {
+    pageHint.textContent = health.status === 'offline'
+      ? 'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.'
+      : health.status === 'unauthorized'
+        ? 'Check your pairing token or run Quick Setup again.'
+        : defaultHint;
+  }
+  connectionLabel.textContent = connected || health.status === 'offline' ? 'Connection settings' : 'Manual / Remote HTTPS bridge';
   if (!lastStatus && !connection.open) setup.open = health.status === 'unconfigured';
 
   lastStatus = health.status;
@@ -46,12 +54,12 @@ function renderHealth(health: BridgeHealthResult): void {
       batchCount.append(' · ', done, ' resolved');
     }
   }
-  saveFeedback.className = connected ? 'is-ok' : 'is-err';
+  saveFeedback.className = connected ? 'is-ok' : health.status === 'offline' ? 'is-offline' : 'is-err';
   saveFeedback.textContent = {
     connected: 'Bridge connected.',
     unauthorized: 'Check the pairing token.',
     unconfigured: tokenInput.value ? 'Paste your pairing token.' : '',
-    offline: 'Open or reload your coding agent.',
+    offline: 'Saved. Waiting for your agent.',
   }[health.status];
 }
 

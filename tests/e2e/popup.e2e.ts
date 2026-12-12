@@ -61,7 +61,7 @@ test('Chrome action popup fits before and after setup', async () => {
   const temp = makeTempDir('ptp-popup-');
   const app = await startSampleAppServer();
   const browser = await launchChromiumWithExtension(join(temp, 'profile'));
-  const daemon = await startBuiltDaemon({ homeDir: temp, storeDir: join(temp, 'store'), port: await getFreePort() });
+  let daemon = await startBuiltDaemon({ homeDir: temp, storeDir: join(temp, 'store'), port: await getFreePort() });
   try {
     const { context, serviceWorker, extensionId } = browser;
     const page = await context.newPage();
@@ -91,6 +91,19 @@ test('Chrome action popup fits before and after setup', async () => {
     await popup.evaluate('document.querySelector("#connection summary").click()');
     await expect.poll(() => popup.evaluate('innerHeight')).toBeLessThan(300);
     await popup.fits('connected');
+    await daemon.stop();
+    await popup.evaluate('window.close()');
+    await expect.poll(async () => (await cdp.send('Target.getTargets')).targetInfos
+      .some(t => t.url === `chrome-extension://${extensionId}/popup.html`)).toBe(false);
+    await serviceWorker.evaluate(() => chrome.action.openPopup());
+    const waiting = await inspectPopup(cdp, extensionId);
+    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Paired · Waiting');
+    expect(await waiting.evaluate('document.body.innerText')).toContain(
+      'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.');
+    await waiting.fits('waiting');
+    daemon = await startBuiltDaemon({ homeDir: temp, storeDir: daemon.storeDir, port: daemon.port });
+    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Connected');
+    await waiting.fits('reconnected');
   } finally {
     await browser.close();
     await daemon.stop();
@@ -113,7 +126,7 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
     const popup = await inspectPopup(cdp, extensionId);
     await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
     await popup.evaluate('document.querySelector("#toggle-btn").click()');
-    const hint = page.getByText('Click any element to pin · Esc to exit');
+    const hint = page.getByText('Click to pin or drag a box · Esc to exit');
     await expect(hint).toBeVisible();
     await expect(page.getByRole('button', { name: 'Copy Prompt' })).toBeDisabled();
     await page.locator('.ptp-dock').screenshot({ path: test.info().outputPath('first-pin.png') });

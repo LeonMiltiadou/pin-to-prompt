@@ -1,11 +1,4 @@
-import type { BoundingBox, RedactionBox, ViewportInfo } from '../shared/types';
-
-export interface CompositorPin {
-  number: number;
-  x: number;
-  y: number;
-  boundingBox: BoundingBox;
-}
+import type { SendPinsPayload } from '../shared/types';
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -19,11 +12,20 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 export async function compositeAnnotatedScreenshot(
-  rawDataUrl: string,
-  viewport: ViewportInfo,
-  pins: CompositorPin[],
-  redactions: RedactionBox[],
-): Promise<string> {
+  { rawDataUrl, viewport, scrollX, scrollY }: SendPinsPayload['captures'][number],
+  placed: SendPinsPayload['pins'],
+  redactions: SendPinsPayload['redactions'],
+) {
+  const pins = placed.flatMap(pin => {
+    const dx = pin.scrollX - scrollX;
+    const dy = pin.scrollY - scrollY;
+    const x = pin.x + dx;
+    const y = pin.y + dy;
+    const box = pin.element.boundingBox;
+    if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return [];
+    return [{ number: pin.number, kind: pin.kind, x, y,
+      boundingBox: { ...box, x: box.x + dx, y: box.y + dy } }];
+  });
   const response = await fetch(rawDataUrl);
   const blob = await response.blob();
   const bitmap = await createImageBitmap(blob);
@@ -41,11 +43,13 @@ export async function compositeAnnotatedScreenshot(
 
     // 1. Irreversible pixelation redaction boxes
     for (const box of redactions) {
-      const rx = Math.max(0, Math.round(box.x * scaleX));
-      const ry = Math.max(0, Math.round(box.y * scaleY));
-      const rw = Math.min(bitmap.width - rx, Math.round(box.width * scaleX));
-      const rh = Math.min(bitmap.height - ry, Math.round(box.height * scaleY));
-      if (rw <= 2 || rh <= 2) continue;
+      const left = box.x - scrollX;
+      const top = box.y - scrollY;
+      const rx = Math.max(0, Math.floor(left * scaleX));
+      const ry = Math.max(0, Math.floor(top * scaleY));
+      const rw = Math.min(bitmap.width, Math.ceil((left + box.width) * scaleX)) - rx;
+      const rh = Math.min(bitmap.height, Math.ceil((top + box.height) * scaleY)) - ry;
+      if (rw <= 0 || rh <= 0) continue;
 
       const blockSize = Math.max(10, Math.round(12 * scale));
       const smallW = Math.max(1, Math.round(rw / blockSize));
@@ -78,7 +82,7 @@ export async function compositeAnnotatedScreenshot(
       const bh = b.height * scaleY;
 
       ctx.save();
-      ctx.strokeStyle = 'rgba(240, 90, 40, 0.9)';
+      ctx.strokeStyle = pin.kind === 'region' ? '#ff805b' : 'rgba(240, 90, 40, 0.9)';
       ctx.lineWidth = Math.max(2, Math.round(2 * scale));
       ctx.setLineDash([6 * scale, 4 * scale]);
       ctx.strokeRect(bx, by, bw, bh);
@@ -118,7 +122,11 @@ export async function compositeAnnotatedScreenshot(
 
     const outBlob = await canvas.convertToBlob({ type: 'image/png' });
     const outBuf = await outBlob.arrayBuffer();
-    return `data:image/png;base64,${arrayBufferToBase64(outBuf)}`;
+    return {
+      screenshotDataUrl: `data:image/png;base64,${arrayBufferToBase64(outBuf)}`,
+      pinNumbers: pins.map(pin => pin.number),
+      scrollX, scrollY, viewport,
+    };
   } finally {
     bitmap.close();
   }

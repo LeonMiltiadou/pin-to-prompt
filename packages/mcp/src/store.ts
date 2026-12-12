@@ -1,3 +1,4 @@
+import { networkErrors } from './network.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,10 @@ const MAX_CAPTURE_BYTES = 18 * 1024 * 1024; // 18 MB decoded PNG ceiling
 const LOCK_RETRY_MS = 20;
 const LOCK_TIMEOUT_MS = 4000;
 const STALE_LOCK_MS = 15000;
+
+function captureIds(pin: PinRecord): string[] {
+  return pin.captureIds ?? (pin.captureId ? [pin.captureId] : []);
+}
 
 export function normalizeBatchId(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -174,7 +179,7 @@ export class PinStore {
 
   private pruneUnreferencedAssets(store: PinStoreData): number {
     let prunedCaptures = 0;
-    const referencedCaptures = new Set(store.pins.map((p) => p.captureId).filter(Boolean));
+    const referencedCaptures = new Set(store.pins.flatMap(captureIds));
     for (const [id, rec] of Object.entries(store.captures)) {
       if (!referencedCaptures.has(id)) {
         delete store.captures[id];
@@ -206,6 +211,7 @@ export class PinStore {
     origin: string;
     pins: PinRecord[];
     captureId?: string;
+    captures: CaptureRecord[];
   } {
     if (!input || typeof input.url !== 'string' || !Array.isArray(input.pins) || input.pins.length === 0) {
       throw new Error('Submission must include a url and at least one pin');
@@ -217,26 +223,26 @@ export class PinStore {
     const targetName =
       typeof input.targetName === 'string' && input.targetName.trim() ? input.targetName.trim() : undefined;
 
-    let captureId: string | undefined;
-    let captureRecord: CaptureRecord | undefined;
-
-    if (input.screenshotDataUrl) {
-      const pngBuffer = decodePngDataUrl(input.screenshotDataUrl);
-      captureId = `cap_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const fileName = `${captureId}.png`;
-      const fullPath = path.join(this.paths.capturesDir, fileName);
-      ensureDirectories(this.paths);
-      fs.writeFileSync(fullPath, pngBuffer, { mode: 0o600 });
-      captureRecord = {
-        id: captureId,
-        url: input.url,
-        title: input.title || '',
-        createdAt: now,
-        fileName,
-        mimeType: 'image/png',
+    const numbers = input.pins.map((pin, index) => Number.isFinite(pin.number) ? pin.number : index + 1);
+    const images = input.captures?.length ? input.captures : input.screenshotDataUrl
+      ? [{ screenshotDataUrl: input.screenshotDataUrl, pinNumbers: numbers, viewport: input.viewport,
+          scrollX: input.pins[0].scrollX, scrollY: input.pins[0].scrollY }]
+      : [];
+    if (!Array.isArray(images) || images.length > 4) throw new Error('Expected up to four screenshots');
+    const decoded = images.map(({ screenshotDataUrl, pinNumbers, scrollX, scrollY, viewport }) => {
+      if (!Array.isArray(pinNumbers) || !pinNumbers.length || pinNumbers.some(n => !numbers.includes(n))) {
+        throw new Error('Each screenshot must reference pins in this submission');
+      }
+      const id = `cap_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const record: CaptureRecord = {
+        id, url: input.url, title: input.title || '', createdAt: now,
+        fileName: `${id}.png`, mimeType: 'image/png', pinNumbers, scrollX, scrollY, viewport,
       };
-    }
-
+      return { record, png: decodePngDataUrl(screenshotDataUrl) };
+    });
+    const captures = decoded.map(image => image.record);
+    const captureId = captures[0]?.id;
+    const failures = networkErrors(input.networkErrors);
     const consoleErrors: ConsoleErrorEntry[] = Array.isArray(input.consoleErrors)
       ? input.consoleErrors.slice(-20).map((entry) => ({
           type: entry.type === 'unhandledrejection' ? 'unhandledrejection' : 'error',
@@ -278,37 +284,52 @@ export class PinStore {
           }
         }
         existingPinIds.add(uniqueId);
+        const number = numbers[idx];
+        const ids = captures.filter(c => c.pinNumbers?.includes(number)).map(c => c.id);
+        const viewport = item.viewport ?? input.viewport;
 
         return {
           id: uniqueId,
           batchId,
-          number: typeof item.number === 'number' && Number.isFinite(item.number) ? item.number : idx + 1,
+          number,
+          kind: item.kind === 'region' ? 'region' : 'element',
+          scrollX: Number(item.scrollX) || 0,
+          scrollY: Number(item.scrollY) || 0,
           note: String(item.note ?? '').trim(),
           status: 'open',
           createdAt: now,
           url: input.url,
           title: input.title || '',
           viewport: {
-            width: Number(input.viewport?.width) || 0,
-            height: Number(input.viewport?.height) || 0,
-            dpr: Number(input.viewport?.dpr) || 1,
+            width: Number(viewport?.width) || 0,
+            height: Number(viewport?.height) || 0,
+            dpr: Number(viewport?.dpr) || 1,
           },
           element: item.element,
           consoleErrors,
-          ...(captureId ? { captureId } : {}),
+          ...(failures.length ? { networkErrors: failures } : {}),
+          ...(ids.length ? { captureId: ids[0], captureIds: ids } : {}),
         };
       });
 
-      if (captureRecord && captureId) {
-        store.captures[captureId] = captureRecord;
-      }
       store.batches[batchId] = batch;
       store.pins = [...store.pins, ...createdPins];
+      const written: string[] = [];
+      try {
+        for (const { record, png } of decoded) {
+          const file = path.join(this.paths.capturesDir, record.fileName);
+          fs.writeFileSync(file, png, { mode: 0o600, flag: 'wx' });
+          written.push(file);
+          store.captures[record.id] = record;
+        }
+        this.pruneUnreferencedAssets(store);
+        this.writeStoreAtomic(store);
+      } catch (error) {
+        for (const file of written) fs.rmSync(file, { force: true });
+        throw error;
+      }
 
-      this.pruneUnreferencedAssets(store);
-      this.writeStoreAtomic(store);
-
-      return { batch, batchId, origin, pins: createdPins, captureId };
+      return { batch, batchId, origin, pins: createdPins, captureId, captures };
     });
 
     return created;
@@ -346,10 +367,11 @@ export class PinStore {
       if (normalizedPinBatch && store.batches[normalizedPinBatch]) {
         batches[normalizedPinBatch] = store.batches[normalizedPinBatch];
       }
-      if (pin.captureId && !seenCaptureIds.has(pin.captureId)) {
-        const rec = store.captures[pin.captureId];
+      for (const id of captureIds(pin)) {
+        if (seenCaptureIds.has(id)) continue;
+        const rec = store.captures[id];
         if (rec) {
-          seenCaptureIds.add(pin.captureId);
+          seenCaptureIds.add(id);
           captures.push(rec);
         }
       }

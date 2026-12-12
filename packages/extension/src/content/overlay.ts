@@ -1,4 +1,7 @@
 import type {
+  BoundingBox,
+  PlacedPin,
+  ViewPosition,
   BridgeConnectionState,
   BridgeHealthResult,
   BridgeTargetsResult,
@@ -10,10 +13,14 @@ import type {
   RedactionBox,
   SendPinsResult,
 } from '../shared/types';
-import { extractElementContext, formatElementPill, formatStandalonePrompt } from './domContext';
+import { networkErrors } from '../../../mcp/src/network';
+import { currentView, takeSnapshot, canReuse, type Snapshot } from './captures';
+import { regionContext, extractElementContext, formatElementPill, formatStandalonePrompt } from './domContext';
 import { OVERLAY_CSS } from './styles';
 
 interface PinWithElement extends LocalPin {
+  placed: PlacedPin;
+  snapshot?: Snapshot;
   domElement: Element | null;
   remoteIds: string[];
   isNew?: boolean;
@@ -47,7 +54,7 @@ function queryMainBridgeComponent(el: Element): ComponentHint {
   return {};
 }
 
-function queryMainBridgeErrors(): ConsoleErrorEntry[] {
+function queryMainBridgeErrors() {
   try {
     document.documentElement.removeAttribute('data-ptp-errors');
     window.dispatchEvent(new Event('pin-to-prompt:get-errors'));
@@ -55,12 +62,15 @@ function queryMainBridgeErrors(): ConsoleErrorEntry[] {
     document.documentElement.removeAttribute('data-ptp-errors');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed as ConsoleErrorEntry[];
+      return {
+        consoleErrors: Array.isArray(parsed.errors) ? parsed.errors as ConsoleErrorEntry[] : [],
+        networkErrors: networkErrors(parsed.failures),
+      };
     }
   } catch {
     document.documentElement.removeAttribute('data-ptp-errors');
   }
-  return [];
+  return { consoleErrors: [], networkErrors: [] };
 }
 
 class PinToPromptOverlay {
@@ -76,6 +86,7 @@ class PinToPromptOverlay {
   private toastTimer: number | null = null;
   private sentToBridge = false;
   private isSending = false;
+  private pendingCaptures = 0;
 
   // Opt-in targets webhook state (inactive and unmounted by default)
   private targetsEnabled = false;
@@ -90,8 +101,8 @@ class PinToPromptOverlay {
   private targetLabelEl: HTMLSpanElement | null = null;
   private targetMenuEl: HTMLDivElement | null = null;
 
-  // Blur drag state
-  private redactStart: { x: number; y: number } | null = null;
+  // Pin and Redact share one drag gesture.
+  private dragStart: { x: number; y: number } | null = null;
 
   // Dock drag state
   private dockDrag: { offsetX: number; offsetY: number } | null = null;
@@ -104,7 +115,7 @@ class PinToPromptOverlay {
   private hoverBox!: HTMLDivElement;
   private hoverPill!: HTMLDivElement;
   private redactLayer!: HTMLDivElement;
-  private redactPreview!: HTMLDivElement;
+  private dragPreview!: HTMLDivElement;
   private pinsLayer!: HTMLDivElement;
   private popover!: HTMLDivElement;
   private popoverNum!: HTMLSpanElement;
@@ -136,20 +147,6 @@ class PinToPromptOverlay {
         sendResponse({ active: this.active, pinCount: this.pins.length });
         return true;
       }
-      if (msg.type === 'HIDE_FOR_CAPTURE') {
-        if (this.host) {
-          this.host.setAttribute('data-capture', '');
-        }
-        requestAnimationFrame(() => sendResponse({ ok: true }));
-        return true;
-      }
-      if (msg.type === 'SHOW_AFTER_CAPTURE') {
-        if (this.host) {
-          this.host.removeAttribute('data-capture');
-        }
-        sendResponse({ ok: true });
-        return true;
-      }
       return false;
     });
   }
@@ -176,8 +173,8 @@ class PinToPromptOverlay {
     this.hoverPill.append(document.createElement('span'), document.createElement('small'));
 
     this.redactLayer = document.createElement('div');
-    this.redactPreview = document.createElement('div');
-    this.redactPreview.className = 'ptp-redact-preview';
+    this.dragPreview = document.createElement('div');
+    this.dragPreview.className = 'ptp-redact-preview';
 
     this.pinsLayer = document.createElement('div');
 
@@ -248,7 +245,7 @@ class PinToPromptOverlay {
         <span class="ptp-dot"></span>
         <span class="ptp-count">0 pins</span>
       </div>
-      <span class="ptp-start-hint">Click any element to pin · Esc to exit</span>
+      <span class="ptp-start-hint">Click to pin or drag a box · Esc to exit</span>
       <div class="ptp-divider"></div>
       <button type="button" class="ptp-dock-btn ptp-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3" stroke-dasharray="3 3"/><path d="M7 12h10" stroke-width="4"/></svg>
@@ -332,7 +329,7 @@ class PinToPromptOverlay {
       this.hoverBox,
       this.hoverPill,
       this.redactLayer,
-      this.redactPreview,
+      this.dragPreview,
       this.pinsLayer,
       this.popover,
       this.dock,
@@ -362,6 +359,7 @@ class PinToPromptOverlay {
 
     this.originTargetLoaded = false;
     this.updateDockState();
+    this.recomputePinPositions();
     this.renderPins();
     this.renderRedactions();
     void this.refreshBridgeHealth().then(() => {
@@ -392,8 +390,8 @@ class PinToPromptOverlay {
     this.hideToast();
     this.hideHover();
     this.dockDrag = null;
-    this.redactStart = null;
-    this.redactPreview.style.display = 'none';
+    this.dragStart = null;
+    this.dragPreview.style.display = 'none';
 
     document.removeEventListener('mousemove', this.onMouseMove, true);
     document.removeEventListener('mousedown', this.onMouseDown, true);
@@ -429,8 +427,8 @@ class PinToPromptOverlay {
       this.showToast('Drag to redact · Esc to finish');
     } else {
       this.layer.classList.remove('is-redacting');
-      this.redactStart = null;
-      this.redactPreview.style.display = 'none';
+      this.dragStart = null;
+      this.dragPreview.style.display = 'none';
       this.hideToast();
     }
     this.updateDockState();
@@ -441,8 +439,8 @@ class PinToPromptOverlay {
 
     if (this.dockDrag) return;
 
-    if (this.redactStart) {
-      this.updateRedactPreview(event.clientX, event.clientY);
+    if (this.dragStart) {
+      this.updateDragPreview(event.clientX, event.clientY);
       return;
     }
 
@@ -476,30 +474,44 @@ class PinToPromptOverlay {
     event.preventDefault();
     event.stopPropagation();
 
-    if (this.targetMenuOpen || !this.blurMode) return;
-    this.redactStart = { x: event.clientX, y: event.clientY };
-    this.updateRedactPreview(event.clientX, event.clientY);
+    if (!event.isTrusted || this.targetMenuOpen) return;
+    if (this.activePinId) {
+      this.commitActivePopover(true);
+      return;
+    }
+    this.hideHover();
+    this.dragPreview.className = this.blurMode ? 'ptp-redact-preview' : 'ptp-pin-ring ptp-region';
+    this.dragStart = { x: event.clientX, y: event.clientY };
+    this.updateDragPreview(event.clientX, event.clientY);
   };
 
   private onMouseUp = (event: MouseEvent): void => {
-    if (!this.active || !this.redactStart) return;
+    if (!this.active || !this.dragStart || event.button !== 0 || !event.isTrusted) return;
 
     event.preventDefault();
     event.stopPropagation();
-    const start = this.redactStart;
-    this.redactStart = null;
-    this.redactPreview.style.display = 'none';
+    const start = this.dragStart;
+    this.dragStart = null;
+    this.dragPreview.style.display = 'none';
+    this.dragPreview.className = '';
 
     const x = Math.min(start.x, event.clientX);
     const y = Math.min(start.y, event.clientY);
     const width = Math.abs(event.clientX - start.x);
     const height = Math.abs(event.clientY - start.y);
 
-    if (width >= 10 && height >= 10) {
+    if (!this.blurMode) {
+      if (Math.hypot(width, height) < 8) {
+        const target = this.pickTargetElement(event.clientX, event.clientY);
+        if (target) this.dropPin(target, event.clientX, event.clientY);
+      } else if (width >= 16 && height >= 16) {
+        this.dropPin({ x, y, width, height }, x, y);
+      }
+    } else if (width >= 10 && height >= 10) {
       this.redactions.push({
         id: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        x: Math.round(x),
-        y: Math.round(y),
+        x: x + window.scrollX,
+        y: y + window.scrollY,
         width: Math.round(width),
         height: Math.round(height),
       });
@@ -523,19 +535,6 @@ class PinToPromptOverlay {
       this.setTargetMenuOpen(false);
       return;
     }
-
-    if (this.blurMode) return;
-
-    // If a popover is open, clicking outside closes/commits it without dropping an accidental pin
-    if (this.activePinId) {
-      this.commitActivePopover(true);
-      return;
-    }
-
-    const target = this.pickTargetElement(event.clientX, event.clientY);
-    if (!target) return;
-
-    this.dropPin(target, event.clientX, event.clientY);
   };
 
   private onKeyDown = (event: KeyboardEvent): void => {
@@ -544,7 +543,10 @@ class PinToPromptOverlay {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (this.targetMenuOpen) {
+      if (this.dragStart) {
+        this.dragStart = null;
+        this.dragPreview.style.display = 'none';
+      } else if (this.targetMenuOpen) {
         this.setTargetMenuOpen(false);
         this.targetTriggerBtn?.focus();
       } else if (this.activePinId) {
@@ -562,6 +564,7 @@ class PinToPromptOverlay {
     this.positionDock();
     this.recomputePinPositions();
     this.renderPins();
+    this.renderRedactions();
     if (this.activePinId) {
       const pin = this.pins.find((p) => p.id === this.activePinId);
       if (pin) this.fitNote(pin);
@@ -638,26 +641,48 @@ class PinToPromptOverlay {
     if (this.hoverPill) this.hoverPill.style.display = 'none';
   }
 
-  private updateRedactPreview(curX: number, curY: number): void {
-    if (!this.redactStart) return;
-    const x = Math.min(this.redactStart.x, curX);
-    const y = Math.min(this.redactStart.y, curY);
-    const w = Math.abs(curX - this.redactStart.x);
-    const h = Math.abs(curY - this.redactStart.y);
-    this.redactPreview.style.display = 'block';
-    this.redactPreview.style.left = `${x}px`;
-    this.redactPreview.style.top = `${y}px`;
-    this.redactPreview.style.width = `${w}px`;
-    this.redactPreview.style.height = `${h}px`;
+  private updateDragPreview(curX: number, curY: number): void {
+    if (!this.dragStart) return;
+    const x = Math.min(this.dragStart.x, curX);
+    const y = Math.min(this.dragStart.y, curY);
+    const w = Math.abs(curX - this.dragStart.x);
+    const h = Math.abs(curY - this.dragStart.y);
+    this.dragPreview.style.display = this.blurMode || Math.hypot(w, h) >= 8 ? 'block' : 'none';
+    this.dragPreview.style.left = `${x}px`;
+    this.dragPreview.style.top = `${y}px`;
+    this.dragPreview.style.width = `${w}px`;
+    this.dragPreview.style.height = `${h}px`;
   }
 
-  private dropPin(el: Element, clientX: number, clientY: number): void {
+  private async capture(view: ViewPosition) {
+    this.pendingCaptures++;
+    this.pinCountLabel.setAttribute('aria-busy', 'true');
+    try {
+      return await takeSnapshot(this.host!, view);
+    } finally {
+      if (--this.pendingCaptures === 0) this.pinCountLabel.removeAttribute('aria-busy');
+    }
+  }
+
+  private dropPin(target: Element | BoundingBox, clientX: number, clientY: number): void {
     this.hideHover();
-    const rect = el.getBoundingClientRect();
-    const hint = queryMainBridgeComponent(el);
-    const context = extractElementContext(el, hint);
-    const relX = rect.width > 0 ? Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)) : 0.5;
-    const relY = rect.height > 0 ? Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)) : 0.5;
+    const context = target instanceof Element
+      ? extractElementContext(target, queryMainBridgeComponent(target))
+      : regionContext(target, queryMainBridgeComponent);
+    const rect = context.boundingBox;
+    const relX = rect.width ? (clientX - rect.x) / rect.width : 0;
+    const relY = rect.height ? (clientY - rect.y) / rect.height : 0;
+    const view = currentView();
+    const placed: PlacedPin = {
+      ...view, kind: target instanceof Element ? 'element' : 'region', x: clientX, y: clientY, element: context,
+    };
+    const views = new Set(this.pins.flatMap(p => p.snapshot ? [p.snapshot] : []));
+    let snapshot = [...views].find(view => canReuse(view, placed));
+    if (!snapshot && views.size < 4) {
+      snapshot = { view, image: this.capture(view) };
+    } else if (!snapshot) {
+      this.showToast('Four screenshots saved. Additional views will send as notes only.');
+    }
 
     const pinId = `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const pin: PinWithElement = {
@@ -670,8 +695,10 @@ class PinToPromptOverlay {
       relX,
       relY,
       status: 'open',
-      element: context,
-      domElement: el,
+      placed,
+      snapshot,
+      element: { ...context },
+      domElement: target instanceof Element ? target : null,
       isNew: true,
     };
 
@@ -721,6 +748,10 @@ class PinToPromptOverlay {
     const { offsetWidth: width, offsetHeight: height } = this.popover;
     const gap = 26;
     let left = pin.x + gap;
+    if (pin.placed.kind === 'region') {
+      const right = pin.x + pin.element.boundingBox.width + 12;
+      if (right + width <= this.layer.clientWidth - 8) left = right;
+    }
     let top = pin.y - 36;
     if (left + width > this.layer.clientWidth - 8) {
       if (pin.x - gap - width >= 8) {
@@ -799,7 +830,13 @@ class PinToPromptOverlay {
 
   private recomputePinPositions(): void {
     for (const pin of this.pins) {
-      if (pin.domElement && document.contains(pin.domElement)) {
+      if (!pin.domElement || !document.contains(pin.domElement)) {
+        const { placed } = pin;
+        pin.x = placed.x + placed.scrollX - window.scrollX;
+        pin.y = placed.y + placed.scrollY - window.scrollY;
+        const box = placed.element.boundingBox;
+        pin.element.boundingBox = { ...box, x: box.x + placed.scrollX - window.scrollX, y: box.y + placed.scrollY - window.scrollY };
+      } else {
         const rect = pin.domElement.getBoundingClientRect();
         pin.x = Math.round(rect.left + rect.width * pin.relX);
         pin.y = Math.round(rect.top + rect.height * pin.relY);
@@ -822,6 +859,7 @@ class PinToPromptOverlay {
       if (box.width > 0 && box.height > 0) {
         const ring = document.createElement('div');
         ring.className = `ptp-pin-ring${pin.status === 'resolved' ? ' is-resolved' : ''}`;
+        if (pin.placed.kind === 'region') ring.classList.add('ptp-region');
         ring.style.left = `${box.x}px`;
         ring.style.top = `${box.y}px`;
         ring.style.width = `${box.width}px`;
@@ -860,8 +898,8 @@ class PinToPromptOverlay {
     for (const box of this.redactions) {
       const el = document.createElement('div');
       el.className = 'ptp-redact-box';
-      el.style.left = `${box.x}px`;
-      el.style.top = `${box.y}px`;
+      el.style.left = `${box.x - window.scrollX}px`;
+      el.style.top = `${box.y - window.scrollY}px`;
       el.style.width = `${box.width}px`;
       el.style.height = `${box.height}px`;
 
@@ -1315,46 +1353,39 @@ class PinToPromptOverlay {
     this.sendBtn.textContent = selectedTarget ? '' : 'Sending';
 
     try {
-      const consoleErrors = queryMainBridgeErrors();
-
-      // Hide overlay cleanly before captureVisibleTab so dock/rings don't clutter the annotated PNG
-      if (this.host) {
-        this.host.setAttribute('data-capture', '');
-      }
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40))),
-      );
-
-      let response: SendPinsResult | undefined;
-      try {
-        response = (await chrome.runtime.sendMessage({
-          type: 'SEND_PINS',
-          payload: {
-            url: window.location.href,
-            title: document.title,
-            viewport: {
-              width: window.innerWidth,
-              height: window.innerHeight,
-              dpr: window.devicePixelRatio || 1,
-            },
-            consoleErrors,
-            pins: sentPins.map((p) => ({
-              id: p.id,
-              number: p.number,
-              note: p.note,
-              x: p.x,
-              y: p.y,
-              element: p.element,
-            })),
-            redactions: this.redactions,
-            ...(selectedTarget ? { targetId: selectedTarget.id, targetName: selectedTarget.name } : {}),
-          },
-        })) as SendPinsResult | undefined;
-      } finally {
-        if (this.host) {
-          this.host.removeAttribute('data-capture');
+      const views = new Set(sentPins.flatMap(p => p.snapshot ? [p.snapshot] : []));
+      const redactions = [...this.redactions];
+      const pins = sentPins.map(p => ({ ...p.placed, id: p.id, number: p.number, note: p.note }));
+      const captures = [];
+      for (const snapshot of views) {
+        let rawDataUrl = await snapshot.image;
+        if (!rawDataUrl) {
+          snapshot.image = this.capture(snapshot.view);
+          rawDataUrl = await snapshot.image;
         }
+        if (!rawDataUrl) {
+          const pin = sentPins.find(p => p.snapshot === snapshot)!;
+          this.sendBtn.removeAttribute('aria-busy');
+          this.isSending = false;
+          this.updateDockState();
+          this.showToast(`Screenshot missed. Return to pin #${pin.number} and send again, or use Copy.`);
+          return;
+        }
+        captures.push({ ...snapshot.view, rawDataUrl });
       }
+      const response: SendPinsResult = await chrome.runtime.sendMessage({
+        type: 'SEND_PINS',
+        payload: {
+          url: window.location.href,
+          title: document.title,
+          viewport: currentView().viewport,
+          ...queryMainBridgeErrors(),
+          captures,
+          pins,
+          redactions,
+          ...(selectedTarget ? { targetId: selectedTarget.id, targetName: selectedTarget.name } : {}),
+        },
+      });
 
       if (response?.ok) {
         // Track any newly assigned batch-scoped pin IDs returned by the bridge
@@ -1437,11 +1468,11 @@ class PinToPromptOverlay {
         height: window.innerHeight,
         dpr: window.devicePixelRatio || 1,
       },
-      consoleErrors: queryMainBridgeErrors(),
+      ...queryMainBridgeErrors(),
       pins: this.pins.map((p) => ({
         number: p.number,
         note: p.note,
-        element: p.element,
+        element: p.placed.element,
       })),
     });
 

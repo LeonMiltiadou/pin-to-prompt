@@ -4,7 +4,7 @@ Click a UI bug in Chrome, add a note and paste the copied prompt into your codin
 
 > Check pin-to-prompt batch #1 (get_pins) and fix the pins.
 
-Your agent gets an annotated screenshot, DOM selectors, styles and component hints.
+Your agent gets annotated screenshots, DOM selectors, styles and component hints.
 
 Works with **Claude Code, Claude Desktop, Codex, Gemini, Antigravity, Cursor, Windsurf and Pi**. [Try the demo](https://pin-to-prompt.vercel.app/).
 
@@ -17,7 +17,7 @@ Works with **Claude Code, Claude Desktop, Codex, Gemini, Antigravity, Cursor, Wi
    npx -y pin-to-prompt-mcp init
    ```
 
-Open the pairing link in Chrome if another browser opens. Reload your agent. Press **Alt+Shift+P** (**Option+Shift+P** on Mac) on a web page or localhost, click an element and press Enter to save your note. **Send to Agent** copies the batch prompt. Paste it into your chat.
+Open the pairing link in Chrome if another browser opens. Reload your agent. Press **Alt+Shift+P** (**Option+Shift+P** on Mac) on a web page or localhost, click an element or drag a box around a section, then press Enter to save your note. **Send to Agent** copies the batch prompt. Paste it into your chat.
 
 **No MCP yet?** Use **Copy Prompt** after step 1 to paste the full text anywhere. Esc cancels a note or exits Pin Mode.
 
@@ -26,7 +26,9 @@ Open the pairing link in Chrome if another browser opens. Reload your agent. Pre
 
 - Installed Chrome's extension second? Click **Retry pairing**. After 60 seconds, run `npx -y pin-to-prompt-mcp pair` for a fresh link.
 - Run `npx -y pin-to-prompt-mcp status` to check the local bridge, token initialization, agent registrations, installed skills and open batches. A saved token alone doesn't confirm Chrome is paired.
-- If the bridge is offline, open or reload your agent or choose **Copy instead**. Your pins stay on the page.
+- **Paired · Waiting** means Chrome has saved your token. Open or reload your agent to connect, or choose **Copy instead**. If you see **Token mismatch**, check the token or run setup again.
+- Chrome keeps up to four views in memory as you pin down the page. Nearby pins share a screenshot. Extra views still send their notes and DOM context. Clear pins to start again.
+- After you start Pin Mode, the extension can include the last five failed fetch or XMLHttpRequest calls on that page. It records the method, origin, path, status and time. It excludes credentials, query strings, fragments, headers and bodies. Paths can still contain personal information.
 - Pin-to-Prompt uses a local bridge by default. It requires no account and uploads nothing to a Pin-to-Prompt cloud. Your agent or a remote bridge you configure may send data elsewhere.
 - Use **Redact** and drag over sensitive areas before sending. Pixelation affects the screenshot only. Check DOM text, page URLs and console logs separately.
 
@@ -47,7 +49,7 @@ Useful `init` / `pair` flags:
 
 Every **Send to Agent** creates an isolated numbered batch (`#1`, `#2`, ...) scoped by site origin so multiple projects and chats never collide:
 
-- **Single open batch:** calling `get_pins()` with no arguments returns that batch's pins and annotated screenshot immediately with zero extra round-trips.
+- **Single open batch:** calling `get_pins()` with no arguments returns that batch's pins and annotated screenshots immediately with zero extra round-trips.
 - **Multiple open batches:** calling `get_pins()` returns a compact directory of open batches (`#1`, `#2`, ...) without mixing screenshots across projects, so the agent fetches only its own batch with `get_pins({ batchId: "#4" })`.
 - **Safe resolution:** `resolve_pins({ batchId: "#4", resolution: "..." })` and `clear_pins({ batchId: "#4" })` affect only that batch and leave other projects' open pins untouched.
 
