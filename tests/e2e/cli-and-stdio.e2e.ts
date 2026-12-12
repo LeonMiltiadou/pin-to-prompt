@@ -1,0 +1,411 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import {
+  getFreePort,
+  makeTempDir,
+  MCP_CLI_PATH,
+  MINIMAL_PNG_BASE64,
+  MINIMAL_PNG_DATA_URL,
+  removeDirSafe,
+  runBuiltCli,
+  startBuiltDaemon,
+  type DaemonHandle,
+} from './helpers.js';
+
+function writeJson(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+}
+
+function sampleBridgePayload() {
+  return {
+    url: 'http://localhost:3000/dashboard',
+    title: 'Billing Dashboard',
+    viewport: { width: 1440, height: 900, dpr: 2 },
+    consoleErrors: [
+      {
+        type: 'error',
+        message: 'TypeError: Cannot read properties of undefined',
+        timestamp: '2026-12-11T10:00:00.000Z',
+      },
+    ],
+    screenshotDataUrl: MINIMAL_PNG_DATA_URL,
+    pins: [
+      {
+        id: 'pin-1',
+        number: 1,
+        note: 'Align CTA button vertically with heading',
+        element: {
+          selector: '#upgrade-btn',
+          tag: 'button',
+          id: 'upgrade-btn',
+          classes: ['btn', 'btn-primary'],
+          text: 'Upgrade Plan',
+          outerHtml: '<button id="upgrade-btn" class="btn btn-primary">Upgrade Plan</button>',
+          boundingBox: { x: 420, y: 180, width: 140, height: 40 },
+          componentName: 'BillingHeader',
+          debugSource: { fileName: 'src/components/BillingHeader.tsx', lineNumber: 42 },
+          computedStyles: {
+            display: 'inline-flex',
+            fontSize: '14px',
+            color: 'rgb(255, 255, 255)',
+            backgroundColor: 'rgb(99, 102, 241)',
+          },
+        },
+      },
+      {
+        id: 'pin-2',
+        number: 2,
+        note: 'Increase contrast on muted helper text',
+        element: {
+          selector: '.pricing-note',
+          tag: 'p',
+          classes: ['pricing-note'],
+          text: 'Billed annually',
+          outerHtml: '<p class="pricing-note">Billed annually</p>',
+          boundingBox: { x: 420, y: 230, width: 120, height: 18 },
+          computedStyles: {
+            color: 'rgb(148, 163, 184)',
+            fontSize: '12px',
+          },
+        },
+      },
+    ],
+  };
+}
+
+test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
+  let tempRoot: string;
+  let daemon: DaemonHandle | null = null;
+
+  test.beforeEach(() => {
+    tempRoot = makeTempDir('ptp-e2e-cli-');
+  });
+
+  test.afterEach(async () => {
+    if (daemon) {
+      await daemon.stop().catch(() => {});
+      daemon = null;
+    }
+    removeDirSafe(tempRoot);
+  });
+
+  test('built CLI `init --no-open` configures all supported agents idempotently, preserves unrelated settings and 0600 permissions, and reuses a running bridge', async () => {
+    const home = path.join(tempRoot, 'home');
+    const storeDir = path.join(tempRoot, 'store');
+    const xdgConfigHome = path.join(home, '.config');
+    fs.mkdirSync(home, { recursive: true });
+
+    // Seed pre-existing configs across Claude Code, Codex, Gemini, Antigravity, Cursor, Windsurf, Claude Desktop, and Pi
+    writeJson(path.join(home, '.claude.json'), {
+      theme: 'dark',
+      mcpServers: {
+        otherServer: { type: 'stdio', command: 'node', args: ['other.js'] },
+      },
+    });
+
+    const codexPath = path.join(home, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(codexPath), { recursive: true });
+    fs.writeFileSync(
+      codexPath,
+      [
+        '# User Codex config',
+        'model = "gpt-5.4"',
+        '',
+        '[mcp_servers.existing_tool]',
+        'command = "npx"',
+        'args = ["-y", "existing-tool"]',
+        '',
+      ].join('\n'),
+      { encoding: 'utf8', mode: 0o600 },
+    );
+
+    writeJson(path.join(home, '.gemini', 'settings.json'), {
+      selectedAuthType: 'oauth',
+      mcpServers: { keepMe: { command: 'echo', args: ['ok'] } },
+    });
+    writeJson(path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), {
+      mcpServers: { existingAg: { command: 'ag', args: [] } },
+    });
+
+    const cursorPath = path.join(home, '.cursor', 'mcp.json');
+    writeJson(cursorPath, {
+      mcpServers: { cursorTool: { command: 'cursor-mcp', args: [] } },
+    });
+    fs.chmodSync(cursorPath, 0o600);
+
+    writeJson(path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), {
+      mcpServers: { wsTool: { command: 'ws-mcp', args: [] } },
+    });
+
+    const claudeDesktopPath =
+      process.platform === 'darwin'
+        ? path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json')
+        : path.join(xdgConfigHome, 'Claude', 'claude_desktop_config.json');
+    writeJson(claudeDesktopPath, {
+      globalShortcut: 'Ctrl+Space',
+      mcpServers: { desktopTool: { command: 'desktop-mcp', args: [] } },
+    });
+
+    writeJson(path.join(home, '.pi', 'agent', 'mcp.json'), {
+      mcpServers: { piTool: { command: 'pi-mcp', args: [] } },
+    });
+
+    const cliEnv = {
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: xdgConfigHome,
+      PIN_TO_PROMPT_DIR: storeDir,
+    };
+
+    // 1. --dry-run must not write or modify any files
+    const dryRun = await runBuiltCli(['init', '--dry-run', '--local', '--only', 'codex,pi'], cliEnv);
+    expect(dryRun.code).toBe(0);
+    expect(dryRun.stdout.toLowerCase()).toContain('dry run');
+    expect(fs.readFileSync(codexPath, 'utf8')).not.toContain('pin-to-prompt');
+
+    // 2. Start a real daemon on an ephemeral port and run `init --no-open --port <port>`
+    const port = await getFreePort();
+    daemon = await startBuiltDaemon({ port, storeDir, homeDir: home });
+
+    const firstInit = await runBuiltCli(['init', '--no-open', '--port', String(port)], cliEnv);
+    expect(firstInit.code).toBe(0);
+    expect(firstInit.stdout).toContain(`Server command: npx -y pin-to-prompt-mcp --port ${port}`);
+    expect(firstInit.stdout).toContain('Reusing running bridge');
+    const pairMatch = new RegExp(`http://127\\.0\\.0\\.1:${port}/pair#([a-f0-9]{32})`).exec(firstInit.stdout);
+    expect(pairMatch).toBeTruthy();
+
+    // Verify the printed pairing nonce actually redeems on the running daemon
+    const redeemRes = await fetch(`http://127.0.0.1:${port}/pair/redeem`, {
+      method: 'POST',
+      headers: {
+        Origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ nonce: pairMatch![1] }),
+    });
+    expect(redeemRes.status).toBe(200);
+    const redeemed = (await redeemRes.json()) as { ok: boolean; token: string };
+    expect(redeemed.ok).toBe(true);
+    expect(redeemed.token).toBe(daemon.token);
+
+    // Verify all 8 agents were configured cleanly while preserving unrelated entries
+    const expectedArgs = ['-y', 'pin-to-prompt-mcp', '--port', String(port)];
+
+    const claudeJson = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
+    expect(claudeJson.theme).toBe('dark');
+    expect(claudeJson.mcpServers.otherServer).toEqual({ type: 'stdio', command: 'node', args: ['other.js'] });
+    expect(claudeJson.mcpServers['pin-to-prompt']).toEqual({ type: 'stdio', command: 'npx', args: expectedArgs });
+
+    const codexToml = fs.readFileSync(codexPath, 'utf8');
+    expect(codexToml).toContain('# User Codex config');
+    expect(codexToml).toContain('model = "gpt-5.4"');
+    expect(codexToml).toContain('[mcp_servers.existing_tool]');
+    expect(codexToml).toContain('[mcp_servers.pin-to-prompt]');
+    expect(codexToml).toContain(`args = ["-y", "pin-to-prompt-mcp", "--port", "${port}"]`);
+    expect(fs.statSync(codexPath).mode & 0o777).toBe(0o600);
+
+    const geminiJson = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
+    expect(geminiJson.selectedAuthType).toBe('oauth');
+    expect(geminiJson.mcpServers.keepMe).toEqual({ command: 'echo', args: ['ok'] });
+    expect(geminiJson.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: expectedArgs });
+
+    const agJson = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), 'utf8'));
+    expect(agJson.mcpServers.existingAg).toBeTruthy();
+    expect(agJson.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: expectedArgs });
+
+    const cursorJson = JSON.parse(fs.readFileSync(cursorPath, 'utf8'));
+    expect(cursorJson.mcpServers.cursorTool).toBeTruthy();
+    expect(cursorJson.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: expectedArgs });
+    expect(fs.statSync(cursorPath).mode & 0o777).toBe(0o600);
+
+    const windsurfJson = JSON.parse(
+      fs.readFileSync(path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), 'utf8'),
+    );
+    expect(windsurfJson.mcpServers.wsTool).toBeTruthy();
+    expect(windsurfJson.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: expectedArgs });
+
+    const desktopJson = JSON.parse(fs.readFileSync(claudeDesktopPath, 'utf8'));
+    expect(desktopJson.globalShortcut).toBe('Ctrl+Space');
+    expect(desktopJson.mcpServers.desktopTool).toBeTruthy();
+    expect(desktopJson.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: expectedArgs });
+
+    const piJson = JSON.parse(fs.readFileSync(path.join(home, '.pi', 'agent', 'mcp.json'), 'utf8'));
+    expect(piJson.mcpServers.piTool).toBeTruthy();
+    expect(piJson.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: expectedArgs });
+
+    // 3. Re-running `init` is strictly idempotent
+    const secondInit = await runBuiltCli(['init', '--no-open', '--no-pair', '--port', String(port)], cliEnv);
+    expect(secondInit.code).toBe(0);
+    expect(secondInit.stdout).toContain('[up to date]');
+    expect(secondInit.stdout).not.toContain('[configured]');
+    expect(fs.readFileSync(codexPath, 'utf8')).toBe(codexToml);
+
+    // 4. --print-token and --setup CLI flags output the daemon's real token
+    const tokenRes = await runBuiltCli(['--print-token'], cliEnv);
+    expect(tokenRes.code).toBe(0);
+    expect(tokenRes.stdout.trim()).toBe(daemon.token);
+
+    const setupRes = await runBuiltCli(['--setup', '--port', String(port)], cliEnv);
+    expect(setupRes.code).toBe(0);
+    expect(setupRes.stdout).toContain(daemon.token);
+    expect(setupRes.stdout).toContain(`http://127.0.0.1:${port}/mcp`);
+
+    // 5. Malformed JSON config is preserved untouched and exits non-zero
+    const brokenHome = path.join(tempRoot, 'broken-home');
+    const brokenCursor = path.join(brokenHome, '.cursor', 'mcp.json');
+    fs.mkdirSync(path.dirname(brokenCursor), { recursive: true });
+    fs.writeFileSync(brokenCursor, '{ broken json', 'utf8');
+    const brokenRes = await runBuiltCli(['init', '--no-pair', '--only', 'cursor'], {
+      ...cliEnv,
+      HOME: brokenHome,
+      USERPROFILE: brokenHome,
+    });
+    expect(brokenRes.code).toBe(1);
+    expect(fs.readFileSync(brokenCursor, 'utf8')).toBe('{ broken json');
+  });
+
+  test('built stdio MCP server serves get_pins/resolve_pins/clear_pins, enforces HTTP bridge security, and shares disk store cleanly across concurrent processes', async () => {
+    const home = path.join(tempRoot, 'stdio-home');
+    const storeDir = path.join(tempRoot, 'stdio-store');
+    fs.mkdirSync(home, { recursive: true });
+    const port = await getFreePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      PIN_TO_PROMPT_DIR: storeDir,
+      PIN_TO_PROMPT_PORT: String(port),
+    };
+
+    const transport1 = new StdioClientTransport({
+      command: process.execPath,
+      args: [MCP_CLI_PATH],
+      env,
+      stderr: 'pipe',
+    });
+    const client1 = new Client({ name: 'stdio-client-1', version: '1.0.0' });
+    await client1.connect(transport1);
+
+    let client2: Client | null = null;
+
+    try {
+      const tools1 = await client1.listTools();
+      expect(tools1.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'resolve_pins']);
+
+      // Verify config.json was created with strict 0600 permissions
+      const configPath = path.join(storeDir, 'config.json');
+      expect(fs.existsSync(configPath)).toBe(true);
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+      const token = (JSON.parse(fs.readFileSync(configPath, 'utf8')) as { token: string }).token;
+      expect(token.length).toBeGreaterThanOrEqual(24);
+
+      // Verify HTTP bridge security: 401 without token, 403 for web origin, 400 for malformed target
+      expect((await fetch(`${baseUrl}/health`)).status).toBe(401);
+      expect(
+        (
+          await fetch(`${baseUrl}/health`, {
+            headers: { Origin: 'https://evil.example', 'X-Pin-Token': token },
+          })
+        ).status,
+      ).toBe(403);
+
+      const malformedStatus = await new Promise<number>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path: '//%zz', method: 'GET' }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+        req.end();
+      });
+      expect(malformedStatus).toBe(400);
+
+      // Push pins + PNG via live bridge with chrome-extension origin
+      const extOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+      const postRes = await fetch(`${baseUrl}/pins`, {
+        method: 'POST',
+        headers: {
+          Origin: extOrigin,
+          'Content-Type': 'application/json',
+          'X-Pin-Token': token,
+        },
+        body: JSON.stringify(sampleBridgePayload()),
+      });
+      expect(postRes.status).toBe(201);
+      expect(postRes.headers.get('access-control-allow-origin')).toBe(extOrigin);
+
+      // Client 1 reads pins + PNG over stdio MCP
+      const get1 = await client1.callTool({
+        name: 'get_pins',
+        arguments: { status: 'open', includeScreenshot: true },
+      });
+      const content1 = get1.content as Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+      expect(content1).toHaveLength(2);
+      expect(content1[0].text).toContain('Align CTA button vertically with heading');
+      expect(content1[0].text).toContain('BillingHeader');
+      expect(content1[0].text).toContain('TypeError: Cannot read properties of undefined');
+      expect(content1[1]).toEqual({
+        type: 'image',
+        data: MINIMAL_PNG_BASE64,
+        mimeType: 'image/png',
+      });
+
+      // Spawn a SECOND concurrent stdio MCP process targeting the SAME port and store dir
+      const transport2 = new StdioClientTransport({
+        command: process.execPath,
+        args: [MCP_CLI_PATH],
+        env,
+        stderr: 'pipe',
+      });
+      let stderr2 = '';
+      transport2.stderr?.on('data', (chunk: Buffer) => {
+        stderr2 += chunk.toString('utf8');
+      });
+
+      client2 = new Client({ name: 'stdio-client-2', version: '1.0.0' });
+      await client2.connect(transport2);
+
+      // Verify second process degraded cleanly into shared mode without EADDRINUSE crash
+      const tools2 = await client2.listTools();
+      expect(tools2.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'resolve_pins']);
+      expect(stderr2).toContain('Sharing existing bridge');
+
+      // Second process sees the pins stored by the first process and resolves pin-1
+      const get2 = await client2.callTool({
+        name: 'get_pins',
+        arguments: { status: 'open', includeScreenshot: false },
+      });
+      expect((get2.content as Array<{ text?: string }>)[0]?.text).toContain('Align CTA button vertically with heading');
+
+      const resolve2 = await client2.callTool({
+        name: 'resolve_pins',
+        arguments: { pinIds: ['pin-1'], resolution: 'Resolved by concurrent stdio session' },
+      });
+      expect((resolve2.content as Array<{ text?: string }>)[0]?.text).toContain('Resolved 1 pin');
+
+      // First process's HTTP bridge reflects the shared disk update immediately
+      const healthRes = await fetch(`${baseUrl}/health`, {
+        headers: { 'X-Pin-Token': token },
+      });
+      const stats = (await healthRes.json()) as { openCount: number; resolvedCount: number };
+      expect(stats.openCount).toBe(1);
+      expect(stats.resolvedCount).toBe(1);
+
+      // Clear pins from client 1 and verify captures/ directory is wiped
+      const clear1 = await client1.callTool({ name: 'clear_pins', arguments: {} });
+      expect((clear1.content as Array<{ text?: string }>)[0]?.text).toContain('Cleared 2 pins');
+      expect(fs.readdirSync(path.join(storeDir, 'captures'))).toEqual([]);
+    } finally {
+      if (client2) {
+        await client2.close().catch(() => {});
+      }
+      await client1.close().catch(() => {});
+    }
+  });
+});

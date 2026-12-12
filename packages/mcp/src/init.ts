@@ -608,14 +608,19 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
   return results;
 }
 
-export function formatInitSummary(results: AgentConfigResult[], options: { dryRun?: boolean; local?: boolean }): string {
+export function formatInitSummary(
+  results: AgentConfigResult[],
+  options: { dryRun?: boolean; local?: boolean; port?: number },
+): string {
   const lines: string[] = [];
+  const portSuffix =
+    typeof options.port === 'number' && options.port !== DEFAULT_PORT ? ` --port ${options.port}` : '';
   lines.push(options.dryRun ? 'Pin-to-Prompt MCP Init (dry run)' : 'Pin-to-Prompt MCP Init');
   lines.push('================================');
   lines.push(
     options.local
-      ? 'Server command: local node binary (--local)'
-      : 'Server command: npx -y pin-to-prompt-mcp',
+      ? `Server command: local node binary (--local${portSuffix})`
+      : `Server command: npx -y pin-to-prompt-mcp${portSuffix}`,
   );
   lines.push('');
 

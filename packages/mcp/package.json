@@ -32,8 +32,6 @@
   "homepage": "https://github.com/LeonMiltiadou/pin-to-prompt#readme",
   "scripts": {
     "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
-    "pretest": "npm run build",
-    "test": "vitest run",
     "start": "node dist/cli.js"
   },
   "dependencies": {
