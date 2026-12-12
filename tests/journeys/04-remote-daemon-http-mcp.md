@@ -17,8 +17,8 @@ You run your coding agents on a persistent dev box or across multiple concurrent
    - Send a wrong `Authorization: Bearer bad-token` request -> expect `401`.
    - Send a cross-origin `Origin: https://evil.example` request with a valid token -> expect `403`.
 2. **Configure custom Bridge URL in the extension popup:**
-   - Open `chrome-extension://<EXTENSION_ID>/popup.html`.
-   - Enter `http://127.0.0.1:<PORT>` into **Bridge URL** and an intentionally wrong token into **Pairing token**, then click **Save & Test**.
+   - With an HTTP page active, open the Chrome toolbar popup.
+   - Expand **Manual / Remote HTTPS bridge**. Enter `http://127.0.0.1:<PORT>` into **Bridge URL** and an intentionally wrong token into **Pairing token**, then click **Save & Test**.
    - Verify the badge turns amber/red **Invalid token** with clear feedback.
    - Replace the token with the real token from `--print-token`, click **Save & Test**, and verify the badge turns green **Connected**.
    - Take a screenshot of the connected popup showing the custom Bridge URL.

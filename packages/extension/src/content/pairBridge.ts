@@ -57,7 +57,7 @@ async function runAutoPair(): Promise<void> {
     updatePageUi(
       'error',
       'Missing pairing code',
-      'Run `npx -y pin-to-prompt-mcp pair` to open a fresh pairing link.',
+      'This page needs a single-use link from your terminal.',
     );
     return;
   }
@@ -72,8 +72,8 @@ async function runAutoPair(): Promise<void> {
     if (response?.ok) {
       updatePageUi(
         'paired',
-        'Paired! You can close this tab.',
-        'Your Pin-to-Prompt extension is connected and ready. Press Alt+Shift+P on any page to start pinning.',
+        'Extension paired',
+        'You can close this tab.',
         response.bridgeUrl || window.location.origin,
       );
       return;
@@ -82,7 +82,7 @@ async function runAutoPair(): Promise<void> {
     updatePageUi(
       'error',
       'Pairing failed',
-      response?.error || 'Could not pair with the local MCP bridge. Run `npx -y pin-to-prompt-mcp pair` again.',
+      response?.error?.includes('expired') ? 'This single-use link expired.' : response?.error || 'Could not reach the local bridge.',
     );
   } catch (err: unknown) {
     updatePageUi(

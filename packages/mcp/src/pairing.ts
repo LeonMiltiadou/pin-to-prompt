@@ -105,102 +105,90 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
     <meta name="referrer" content="no-referrer" />
     <title>Pair Pin-to-Prompt</title>
     <style>
-      :root { color-scheme: dark; }
-      * { box-sizing: border-box; }
+      :root { color-scheme: dark; font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif }
+      * { box-sizing: border-box }
       body {
         margin: 0;
         min-height: 100vh;
         display: grid;
         place-items: center;
-        padding: 24px;
-        background: #0b1120;
-        color: #f8fafc;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+        padding: 20px;
+        background: radial-gradient(ellipse at 50% 40%, #242226, transparent 62%), #111114;
+        color: #faf9fc;
         -webkit-font-smoothing: antialiased;
       }
-      .card {
-        width: 100%;
-        max-width: 440px;
-        background: #111827;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 16px;
-        padding: 28px 24px;
+      main {
+        --signal: #ff805b;
+        width: min(440px, 100%);
+        background: #1c1c21;
+        border: 1px solid #ffffff20;
+        border-radius: 22px;
         text-align: center;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 24px 70px #0005, inset 0 1px #ffffff08;
+        overflow: hidden;
       }
+      [data-state="paired"] { --signal: #67dfaf }
+      [data-state="error"] { --signal: #ffca75 }
+      header, .route, .icon, footer { display: flex; justify-content: center; align-items: center }
+      header { gap: 7px; margin: 28px 0; font-size: 16px; font-weight: 650; letter-spacing: -.5px }
+      .route { margin: 32px 0 22px }
+      .route svg {
+        border: 1px solid #ffffff24;
+        padding: 13px;
+        border-radius: 15px;
+        background: linear-gradient(#343439, #26262c);
+        box-shadow: inset 0 1px #ffffff0f, 0 3px 8px #0003;
+      }
+      .wire { border-top: 2px dotted #ffffff40; width: 42px; margin: 0 6px }
       .icon {
-        width: 52px;
-        height: 52px;
-        margin: 0 auto 16px;
-        border-radius: 14px;
-        display: grid;
-        place-items: center;
-        font-size: 24px;
-        font-weight: 700;
-        background: rgba(240, 90, 40, 0.16);
-        border: 1px solid rgba(240, 90, 40, 0.4);
-        color: #fb923c;
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        color: #17171b;
+        background: var(--signal);
+        font: 700 18px system-ui;
+        box-shadow: 0 0 0 5px color-mix(in srgb, var(--signal) 10%, transparent);
       }
-      [data-state="paired"] .icon {
-        background: rgba(16, 185, 129, 0.16);
-        border-color: rgba(16, 185, 129, 0.45);
-        color: #34d399;
+      [data-state="waiting"] .icon {
+        background: none;
+        border: 3px solid #ffffff22;
+        border-top-color: var(--signal);
+        animation: spin .9s linear infinite;
       }
-      [data-state="error"] .icon {
-        background: rgba(245, 158, 11, 0.16);
-        border-color: rgba(245, 158, 11, 0.45);
-        color: #fbbf24;
-      }
-      h1 {
-        margin: 0 0 8px;
-        font-size: 19px;
-        font-weight: 700;
-      }
-      .message {
-        margin: 0;
-        font-size: 14px;
-        line-height: 1.5;
-        color: #cbd5e1;
-      }
-      .meta {
-        margin: 16px auto 0;
-        display: inline-block;
-        padding: 6px 10px;
-        border-radius: 8px;
-        background: #0f172a;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        color: #94a3b8;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 12px;
-      }
-      .help {
-        margin-top: 18px;
-        padding-top: 16px;
-        border-top: 1px solid rgba(255, 255, 255, 0.08);
-        font-size: 12.5px;
-        line-height: 1.5;
-        color: #94a3b8;
-        text-align: left;
-      }
-      .help code {
-        color: #e2e8f0;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      }
+      @keyframes spin { to { transform: rotate(360deg) } }
+      @media (prefers-reduced-motion: reduce) { .icon { animation: none !important } }
+      h1 { margin: 0 24px 8px; font-size: 23px; letter-spacing: -.7px }
+      p, .help { margin: 0 32px; color: #c1c1cc; text-wrap: pretty; overflow-wrap: anywhere }
+      .help { margin-top: 16px; font-size: 13px }
+      code, kbd { color: #faf9fc; padding: 4px 7px; border-radius: 6px; background: #ffffff0c; border: 1px solid #ffffff1a }
+      code { display: inline-block; margin-top: 8px }
+      .next { margin-top: 18px; color: #dbdbe3; font-size: 13px }
+      main:not([data-state="paired"]) .next, main:not([data-state="error"]) .retry { display: none }
+      footer { margin-top: 30px; gap: 8px; padding: 14px; background: #17171b; border-top: 1px solid #ffffff14; font: 12px ui-monospace, monospace; color: #b0b0ba; overflow-wrap: anywhere }
+      footer::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--signal) }
     </style>
   </head>
   <body>
-    <main id="ptp-pair-root" class="card" data-pin-to-prompt-pair="1" data-state="waiting">
-      <div id="ptp-pair-icon" class="icon" aria-hidden="true">...</div>
-      <h1 id="ptp-pair-title">Pairing Pin-to-Prompt...</h1>
-      <p id="ptp-pair-message" class="message">
-        Connecting to the Pin-to-Prompt Chrome extension automatically.
-      </p>
-      <div id="ptp-pair-meta" class="meta">${escapedUrl}</div>
-      <div id="ptp-pair-help" class="help" hidden>
-        Extension not detected yet. Make sure the <strong>Pin-to-Prompt</strong> Chrome extension is installed and
-        enabled in Chrome, then run <code>npx -y pin-to-prompt-mcp pair</code> again (or paste your token in the
-        extension popup).
+    <main id="ptp-pair-root" data-pin-to-prompt-pair="1" data-state="waiting" aria-live="polite">
+      <header>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="#ff805b" aria-hidden="true"><path fill-rule="evenodd" d="M12 23C10 20 3 14.5 3 10a9 9 0 1 1 18 0c0 4.5-7 10-9 13Zm0-9.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/></svg>
+        Pin-to-Prompt
+      </header>
+      <div class="route" aria-hidden="true">
+        <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+        <span class="wire"></span>
+        <div id="ptp-pair-icon" class="icon"></div>
+        <span class="wire"></span>
+        <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2" y="3" width="20" height="18" rx="4"/><path d="M2 9h20M6 6h.1M9 6h.1"/></svg>
       </div>
+      <h1 id="ptp-pair-title">Pairing extension…</h1>
+      <p id="ptp-pair-message">Connecting Chrome to your local bridge.</p>
+      <div class="next">Start Pin Mode on a web page with <kbd>Alt+Shift+P</kbd></div>
+      <div class="help retry">For a fresh link, run<br><code>npx -y pin-to-prompt-mcp pair</code></div>
+      <div id="ptp-pair-help" class="help" hidden>
+        Check that Pin-to-Prompt is installed and enabled in Chrome. Then run <code>npx -y pin-to-prompt-mcp pair</code>
+      </div>
+      <footer id="ptp-pair-meta">${escapedUrl}</footer>
     </main>
     <script>
       (function () {
@@ -216,7 +204,7 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
             root.setAttribute('data-state', 'error');
             if (icon) icon.textContent = '!';
             if (title) title.textContent = 'Missing pairing code';
-            if (message) message.textContent = 'Run npx -y pin-to-prompt-mcp pair to generate a fresh pairing link.';
+            if (message) message.textContent = 'This page needs a single-use link from your terminal.';
           } else if (help) {
             help.hidden = false;
           }

@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -49,7 +50,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     sampleApp = await startSampleAppServer();
     daemon = await startBuiltDaemon({ port, storeDir, homeDir });
-    browser = await launchChromiumWithExtension(userDataDir);
+    browser = await launchChromiumWithExtension(userDataDir, 2);
 
     const { context, extensionId } = browser;
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
@@ -70,18 +71,24 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     // 2. Open /pair#<nonce> in Chromium -> extension auto-pairs in 1 click and strips nonce from URL hash
     const pairPage = await context.newPage();
+    await pairPage.setViewportSize({ width: 720, height: 510 });
     await pairPage.goto(pairUrl, { waitUntil: 'domcontentloaded' });
     await expect(pairPage.locator('#ptp-pair-root')).toHaveAttribute('data-state', 'paired');
-    await expect(pairPage.locator('#ptp-pair-title')).toContainText('Paired!');
+    await expect(pairPage.locator('#ptp-pair-title')).toHaveText('Extension paired');
+    await expect(pairPage.locator('#ptp-pair-message')).toContainText('You can close this tab');
+    await pairPage.screenshot({ path: test.info().outputPath('paired.png') });
     const strippedHash = await pairPage.evaluate(() => window.location.hash);
     expect(strippedHash).toBe('');
     await pairPage.close();
 
     // 3. Reusing the exact same single-use nonce must be rejected cleanly
     const reusePage = await context.newPage();
+    await reusePage.setViewportSize({ width: 720, height: 510 });
     await reusePage.goto(pairUrl, { waitUntil: 'domcontentloaded' });
     await expect(reusePage.locator('#ptp-pair-root')).toHaveAttribute('data-state', 'error');
     await expect(reusePage.locator('#ptp-pair-title')).toContainText('Pairing failed');
+    await expect(reusePage.locator('.retry')).toContainText('npx -y pin-to-prompt-mcp pair');
+    await reusePage.screenshot({ path: test.info().outputPath('retry.png') });
     await reusePage.close();
 
     // 4. Open extension popup and confirm green "Connected" badge + configured Bridge URL
@@ -93,6 +100,10 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     // 5. Open the real sample app (light + dark sections + fake secret + console error)
     const appPage = await context.newPage();
+    await appPage.setViewportSize({ width: 1100, height: 600 });
+    const capture = (name: string) => appPage.screenshot({
+      path: test.info().outputPath(name + '.png'), animations: 'disabled',
+    });
     await appPage.goto(sampleApp.url, { waitUntil: 'load' });
     await appPage.bringToFront();
 
@@ -116,8 +127,23 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       (window as unknown as { __triggerSampleConsoleError: () => void }).__triggerSampleConsoleError();
     });
 
+    // A site may target the extension host, even with important rules.
+    await appPage.addStyleTag({ content: `
+      #pin-to-prompt-root { display: none !important; color: red !important; font-size: 80px !important }
+      #billing-header { background: white }
+      #api-settings-card { background: black }
+    ` });
+    for (const [section, selector] of [['light', '#upgrade-btn'], ['dark', '#dark-webhook-btn']]) {
+      await appPage.locator(selector).hover();
+      const pill = appPage.locator('.ptp-hover-pill');
+      await expect(pill).toContainText(selector);
+      await expect(pill).toHaveText(/\d+ × \d+/);
+      await expect(pill).toBeInViewport({ ratio: 1 });
+      await capture(section);
+    }
+
     // 6. Drop Pin #1 on the light section CTA button and save with Enter
-    await appPage.locator('#upgrade-btn').click();
+    await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
     const noteInput = appPage.locator('#pin-to-prompt-root .ptp-note-input');
     await expect(noteInput).toBeVisible();
     await noteInput.fill('Align CTA button vertically with billing heading');
@@ -133,7 +159,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(appPage.locator('#pin-to-prompt-root .ptp-pin')).toHaveCount(1);
 
     // 8. Drop Pin #2 on the dark section button and click Save
-    await appPage.locator('#dark-webhook-btn').click();
+    await appPage.locator('#dark-webhook-btn').click({ position: { x: 5, y: 5 } });
     await expect(noteInput).toBeVisible();
     await noteInput.fill('Increase text contrast on the dark webhook button');
     await appPage.locator('#pin-to-prompt-root .ptp-save-btn').click();
@@ -163,6 +189,18 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(blurBtn).not.toHaveClass(/is-active/);
     await expect(appPage.locator('#pin-to-prompt-root .ptp-toast')).toBeHidden();
 
+    // Editing a marker never drops a second pin. Esc restores the saved note.
+    await appPage.getByRole('button', { name: 'Edit pin 2' }).click();
+    await expect(noteInput).toBeFocused();
+    await expect(noteInput).toHaveValue('Increase text contrast on the dark webhook button');
+    await capture('note');
+    await noteInput.press('Shift+Enter');
+    await noteInput.pressSequentially('Keep the same size.');
+    await expect(noteInput).toHaveValue(/\nKeep the same size/);
+    await noteInput.press('Escape');
+    await expect(appPage.locator('.ptp-pin')).toHaveCount(2);
+    await capture('dock');
+
     // 10. Click Send to Agent (real captureVisibleTab + OffscreenCanvas compositing + POST /pins)
     await expect(appPage.locator('#pin-to-prompt-root .ptp-target-picker')).toHaveCount(0);
     const sendBtn = appPage.locator('#pin-to-prompt-root .ptp-send-btn');
@@ -172,6 +210,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     const autoCopiedPointer = await appPage.evaluate(() => navigator.clipboard.readText());
     expect(autoCopiedPointer).toBe('Fix pins #1');
 
+    await capture('sent');
     // 11. Verify /mcp enforces auth (401 without valid auth) and rejects evil cross-origin (403)
     const unauthMcp = await fetch(`${daemon.baseUrl}/mcp`, {
       method: 'POST',
@@ -240,6 +279,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       expect(content[1].data).toBeTruthy();
 
       const pngBytes = Buffer.from(content[1].data!, 'base64');
+      writeFileSync(test.info().outputPath('annotated.png'), pngBytes);
       expect(pngBytes.length).toBeGreaterThan(5_000);
       const dims = parsePngDimensions(pngBytes);
       expect(dims.width).toBeGreaterThanOrEqual(800);
@@ -291,10 +331,12 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       await expect(appPage.locator('#pin-to-prompt-root .ptp-pin.is-resolved')).toHaveCount(2, { timeout: 12_000 });
       await expect(appPage.locator('#pin-to-prompt-root .ptp-count')).toHaveText('2 resolved');
 
+      await capture('resolved');
       // Confirm popup reflects 0 open, 2 resolved
       await popupPage.reload({ waitUntil: 'domcontentloaded' });
       await expect(popupPage.locator('#open-count')).toHaveText('0');
       await expect(popupPage.locator('#resolved-count')).toHaveText('2');
+      await expect(popupPage.locator('#batch-count')).toHaveText('Batches 0 open · 1 resolved');
 
       // 14. Call clear_pins via MCP and confirm daemon store is empty
       const clearRes = await client.callTool({ name: 'clear_pins', arguments: {} });
@@ -316,7 +358,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await appPage.locator('#pin-to-prompt-root .ptp-clear-btn').click();
     await expect(appPage.locator('#pin-to-prompt-root .ptp-count')).toHaveText('0 pins');
 
-    await appPage.locator('#upgrade-btn').click();
+    await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
     await expect(noteInput).toBeVisible();
     await noteInput.fill('Standalone copy fallback check');
     await noteInput.press('Enter');
@@ -324,7 +366,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     const copyBtn = appPage.locator('#pin-to-prompt-root .ptp-copy-btn');
     await expect(copyBtn).toBeEnabled();
     await copyBtn.click();
-    await expect(copyBtn).toHaveText('Copied ✓');
+    await expect(appPage.locator('.ptp-toast')).toHaveText('Copied prompt');
 
     const copiedPrompt = await appPage.evaluate(() => navigator.clipboard.readText());
     expect(copiedPrompt).toContain('Standalone copy fallback check');
@@ -332,9 +374,26 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     expect(copiedPrompt).toContain('Upgrade to Pro');
     expect(copiedPrompt).toContain(sampleApp.url);
 
+    // Resize around a long note, then drop and cancel pins at all four edges.
+    await appPage.locator('.ptp-clear-btn').click();
+    await appPage.setViewportSize({ width: 375, height: 420 });
+    await appPage.addStyleTag({ content: '.shell { position:fixed; inset:0; background:white }' });
+    const editor = appPage.locator('.ptp-popover');
+    for (const [x, y] of [[4, 4], [370, 4], [370, 415], [4, 415]]) {
+      await appPage.mouse.click(x, y);
+      await expect(noteInput).toBeFocused();
+      const before = await noteInput.evaluate(el => el.clientHeight);
+      await noteInput.fill('A longer note that wraps to another line. '.repeat(16));
+      await expect.poll(() => noteInput.evaluate(el => el.clientHeight)).toBeGreaterThan(before);
+      await expect(editor).toBeInViewport({ ratio: 1 });
+      await noteInput.press('Escape');
+      await expect(appPage.locator('.ptp-pin')).toHaveCount(0);
+    }
+
     // 16. Verify manual Bridge URL + Save & Test in popup rejects wrong token and reconnects with valid token
     await popupPage.bringToFront();
     await popupPage.reload({ waitUntil: 'domcontentloaded' });
+    await popupPage.locator('#connection summary').click();
     await popupPage.locator('#token-input').fill('wrong-token-value');
     await popupPage.locator('#save-btn').click();
     await expect(popupPage.locator('#status-badge')).toHaveText('Invalid token');

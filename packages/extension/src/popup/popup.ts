@@ -13,64 +13,79 @@ const revealBtn = document.getElementById('reveal-btn') as HTMLButtonElement;
 const saveBtn = document.getElementById('save-btn') as HTMLButtonElement;
 const saveFeedback = document.getElementById('save-feedback') as HTMLSpanElement;
 const copyCmdBtn = document.getElementById('copy-cmd-btn') as HTMLButtonElement;
-const setupCmdEl = document.getElementById('setup-cmd') as HTMLPreElement;
+const setupCmdEl = document.getElementById('setup-cmd') as HTMLElement;
+
+const setup = document.querySelector<HTMLDetailsElement>('#setup')!;
+const connection = document.querySelector<HTMLDetailsElement>('#connection')!;
+const batchCount = document.getElementById('batch-count')!;
+const connectionLabel = document.getElementById('connection-label')!;
+let lastStatus: BridgeHealthResult['status'] | undefined;
+let healthRequest = 0;
 
 function renderHealth(health: BridgeHealthResult): void {
+  const connected = health.status === 'connected';
   statusBadge.className = `badge is-${health.status}`;
-  if (health.status === 'connected') {
-    statusBadge.textContent = 'Connected';
-    countsRow.hidden = false;
-    openCountEl.textContent = String(health.openCount);
-    resolvedCountEl.textContent = String(health.resolvedCount);
-    saveFeedback.className = 'feedback is-ok';
-    saveFeedback.textContent = 'Bridge connected.';
-  } else if (health.status === 'unauthorized') {
-    statusBadge.textContent = 'Invalid token';
-    countsRow.hidden = true;
-    saveFeedback.className = 'feedback is-err';
-    saveFeedback.textContent = health.error || 'Token mismatch.';
-  } else if (health.status === 'unconfigured') {
-    statusBadge.textContent = 'Not paired';
-    countsRow.hidden = true;
-    saveFeedback.className = 'feedback';
-    saveFeedback.textContent = 'Run init above for 1-click pairing, or paste a token.';
-  } else {
-    statusBadge.textContent = 'Offline';
-    countsRow.hidden = true;
-    saveFeedback.className = 'feedback is-err';
-    saveFeedback.textContent = health.error || 'MCP bridge offline.';
+  statusBadge.textContent = {
+    connected: 'Connected', unauthorized: 'Invalid token', unconfigured: 'Not paired', offline: 'Offline',
+  }[health.status];
+  connectionLabel.textContent = connected ? 'Connection settings' : 'Manual / Remote HTTPS bridge';
+  if (!lastStatus && !connection.open) setup.open = health.status === 'unconfigured';
+
+  lastStatus = health.status;
+  countsRow.hidden = !connected;
+  openCountEl.textContent = String(health.openCount);
+  resolvedCountEl.textContent = String(health.resolvedCount);
+  batchCount.replaceChildren();
+  if (health.openBatchCount !== undefined) {
+    const open = document.createElement('b');
+    open.textContent = String(health.openBatchCount);
+    batchCount.append('Batches ', open, ' open');
+    if (health.resolvedBatchCount !== undefined) {
+      const done = document.createElement('b');
+      done.textContent = String(health.resolvedBatchCount);
+      batchCount.append(' · ', done, ' resolved');
+    }
   }
+  saveFeedback.className = connected ? 'is-ok' : 'is-err';
+  saveFeedback.textContent = {
+    connected: 'Bridge connected.',
+    unauthorized: 'Check the pairing token.',
+    unconfigured: tokenInput.value ? 'Paste your pairing token.' : '',
+    offline: 'Check the URL and start the bridge.',
+  }[health.status];
+}
+
+async function refreshHealth(): Promise<void> {
+  const request = ++healthRequest;
+  const health = await chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' });
+  if (request === healthRequest && health) renderHealth(health);
 }
 
 async function init(): Promise<void> {
-  const [settings, tabState, health] = await Promise.all([
+  const [settings, tabState] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }) as Promise<ExtensionSettings>,
-    chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TAB_STATE' }) as Promise<{
-      active: boolean;
-      pinCount: number;
-      supported: boolean;
-    }>,
-    chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' }) as Promise<BridgeHealthResult>,
+    chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TAB_STATE' }),
   ]);
-
   serverUrlInput.value = settings?.serverUrl || DEFAULT_BRIDGE_URL;
   tokenInput.value = settings?.token || '';
-
+  toggleBtn.disabled = !tabState?.supported;
   if (!tabState?.supported) {
-    toggleBtn.disabled = true;
     toggleLabel.textContent = 'Open a web page to pin';
-    pageHint.textContent = 'Chrome restricts extensions on browser-internal pages.';
+    pageHint.textContent = 'Pin Mode works on HTTP and HTTPS pages.';
   } else if (tabState.active) {
     toggleBtn.classList.add('is-active');
     toggleLabel.textContent = 'Exit Pin Mode';
-  } else {
-    toggleLabel.textContent = 'Start Pin Mode';
   }
-
-  if (health) {
-    renderHealth(health);
-  }
+  await refreshHealth();
+  window.setInterval(() => {
+    if (!saveBtn.disabled) void refreshHealth();
+  }, 4000);
 }
+
+connection.addEventListener('toggle', () => {
+  tokenInput.type = 'password';
+  revealBtn.textContent = 'Show';
+});
 
 toggleBtn.addEventListener('click', async () => {
   const res = (await chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' })) as {
@@ -81,6 +96,7 @@ toggleBtn.addEventListener('click', async () => {
   if (res?.ok) {
     window.close();
   } else if (res?.error) {
+    pageHint.setAttribute('role', 'alert');
     pageHint.textContent = res.error;
   }
 });
@@ -91,7 +107,9 @@ revealBtn.addEventListener('click', () => {
   revealBtn.textContent = isHidden ? 'Hide' : 'Show';
 });
 
-saveBtn.addEventListener('click', async () => {
+document.querySelector('form')!.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  ++healthRequest;
   saveBtn.disabled = true;
   saveFeedback.className = 'feedback';
   saveFeedback.textContent = 'Checking...';
@@ -110,6 +128,8 @@ saveBtn.addEventListener('click', async () => {
     if (res?.health) {
       renderHealth(res.health);
     }
+  } catch {
+    saveFeedback.textContent = 'Could not test the bridge.';
   } finally {
     saveBtn.disabled = false;
   }
@@ -119,8 +139,10 @@ copyCmdBtn.addEventListener('click', async () => {
   const cmd = setupCmdEl.textContent?.trim() || '';
   try {
     await navigator.clipboard.writeText(cmd);
-    copyCmdBtn.textContent = 'Copied ✓';
+    copyCmdBtn.textContent = 'Copied';
+    copyCmdBtn.classList.add('is-ok');
     setTimeout(() => {
+      copyCmdBtn.classList.remove('is-ok');
       copyCmdBtn.textContent = 'Copy';
     }, 1500);
   } catch {

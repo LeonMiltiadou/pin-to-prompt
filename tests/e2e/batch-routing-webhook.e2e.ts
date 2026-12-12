@@ -347,7 +347,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       targetsUrl: webhook.url,
       targetsToken: webhookSecret,
     });
-    browser = await launchChromiumWithExtension(userDataDir);
+    browser = await launchChromiumWithExtension(userDataDir, 2);
 
     const { context, extensionId } = browser;
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
@@ -361,6 +361,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
 
     const appPage = await context.newPage();
+    await appPage.setViewportSize({ width: 1100, height: 640 });
     await appPage.goto(siteA.url, { waitUntil: 'load' });
     await activatePinModeOnPage(popupPage, appPage);
 
@@ -379,6 +380,26 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await expect(menu).toContainText('Billing Frontend');
     await expect(menu).toContainText('acme/web · feat/billing-refresh');
     await expect(menu).toContainText('Analytics Studio');
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await appPage.screenshot({ path: test.info().outputPath('picker.png'), animations: 'disabled' });
+    await trigger.press('ArrowDown');
+    await expect(menu.getByRole('option').first()).toBeFocused();
+    await appPage.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+
+    // A dragged toolbar must keep the menu reachable after a viewport resize.
+    const grip = await appPage.locator('.ptp-drag-handle').boundingBox();
+    await appPage.mouse.move(grip!.x + 5, grip!.y + 6);
+    await appPage.mouse.down();
+    await appPage.mouse.move(1099, 3, { steps: 4 });
+    await appPage.mouse.up();
+    await trigger.click();
+    await expect(appPage.locator('.ptp-pin')).toHaveCount(0);
+    await appPage.setViewportSize({ width: 390, height: 380 });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect(appPage.locator('.ptp-dock')).toBeInViewport({ ratio: 1 });
+    await expect(appPage.locator('.ptp-pin')).toHaveCount(0);
+    await appPage.setViewportSize({ width: 1100, height: 640 });
 
     // 3. Select "Billing Frontend", drop a pin, and click Send
     await menu.locator('.ptp-target-option[data-target-id="target-billing-ui"]').click();

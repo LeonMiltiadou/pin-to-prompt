@@ -36,7 +36,7 @@ Useful `init` / `pair` flags:
 1. Start or reload your configured coding agent (or run `npx -y pin-to-prompt-mcp --daemon`) and confirm the extension popup shows a green **Connected** badge.
 2. On any page (such as your `localhost` app), press `Alt+Shift+P` or click **Start Pin Mode** in the extension popup.
 3. Click any element to drop a numbered pin, type your note, and press `Enter` (`Esc` cancels cleanly).
-4. Optional: click the blur icon in the floating dock to pixelate sensitive areas before capture.
+4. Optional: click **Redact** in the floating dock and drag over sensitive areas. Press Esc to finish. The screenshot sent to the agent is pixelated in those areas.
 5. Click **Send to Agent** (or **Copy** for a standalone Markdown prompt without MCP). Pin-to-Prompt saves your submission as an isolated numbered batch (for example `#4`) and copies `Fix pins #4` to your clipboard: just paste into any agent chat and press `Enter`.
 
 ## Multi-Project Batch Routing
@@ -67,7 +67,7 @@ npx -y pin-to-prompt-mcp --daemon
 
 - Runs continuously in HTTP-only mode without attaching stdio (safe under systemd/launchd with `/dev/null` stdin).
 - Exposes authenticated **Streamable HTTP MCP** at `POST http://127.0.0.1:47832/mcp` (accepts `Authorization: Bearer <token>` or `X-Pin-Token: <token>`) alongside the Chrome extension endpoints (`/health`, `/pins`, `/pins/resolve`, `/pair`).
-- In the Chrome extension popup, you can edit **Bridge URL** (local `http://127.0.0.1:47832` or a remote `https://...` endpoint) and **Pairing token** (`pin-to-prompt-mcp --print-token`) at any time.
+- In the Chrome extension popup, open **Manual / Remote HTTPS bridge** (**Connection settings** when paired) to edit **Bridge URL** (local `http://127.0.0.1:47832` or a remote `https://...` endpoint) and **Pairing token** (`pin-to-prompt-mcp --print-token`) at any time.
 
 ## How It Works
 

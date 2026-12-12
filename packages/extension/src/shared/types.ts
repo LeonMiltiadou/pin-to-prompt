@@ -10,6 +10,8 @@ export type BridgeConnectionState = 'connected' | 'unauthorized' | 'offline' | '
 export interface BridgeHealthResult {
   status: BridgeConnectionState;
   serverUrl: string;
+  openBatchCount?: number;
+  resolvedBatchCount?: number;
   openCount: number;
   resolvedCount: number;
   error?: string;

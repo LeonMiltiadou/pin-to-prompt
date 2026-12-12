@@ -13,7 +13,7 @@ You are a developer reviewing a local web app that has both light and dark UI se
 ## Steps to Execute
 1. **Activate Pin Mode on the app tab:**
    - Open the sample web app and toggle Pin Mode via the extension.
-   - Confirm the floating bottom-right dock appears with a green connected indicator dot (`0 pins`).
+   - Confirm the floating bottom dock appears with a green connected indicator dot (`0 pins`).
    - Trigger the live console error on the page.
 2. **Drop Pin #1 on the light section:**
    - Click the primary CTA button.
@@ -28,9 +28,9 @@ You are a developer reviewing a local web app that has both light and dark UI se
    - Click the dark-card button, enter `"Increase text contrast on the dark webhook button"`, and click **Save**.
    - Take a screenshot of the page showing both pins on light & dark surfaces plus the floating dock.
 5. **Pixelate the sensitive secret region:**
-   - Click the **Blur** icon in the floating dock (confirm active highlight + crosshair cursor).
+   - Click the **Redact** button in the floating dock (confirm active highlight + crosshair cursor).
    - Drag a rectangle covering the fake API key string and release.
-   - Confirm the `"Blurred"` preview box covers the key cleanly, then exit Blur mode and take a screenshot.
+   - Confirm the `"Redacted"` preview box covers the key cleanly, then exit Redact mode and take a screenshot.
 6. **Send to Agent:**
    - Click **Send to Agent** in the floating dock.
    - Confirm `"Sent ✓"` and the confirmation toast appear, and the overlay cleanly hides itself during screenshot capture so the dock does not pollute the captured PNG.
@@ -47,6 +47,12 @@ You are a developer reviewing a local web app that has both light and dark UI se
    - Take a screenshot of the resolved overlay state.
    - Verify both pin badges turn **green with `✓`** and the dock status updates to `2 resolved`.
    - Call `clear_pins` and verify the daemon's `/health` counts return to `0` open / `0` resolved.
+
+## Edge and editing checks
+- Hover controls on white and black backgrounds. Compare the inspector dimensions with their bounding rectangles and check both ends of a long selector.
+- Click a saved pin, add a second line with Shift+Enter, then press Esc. Reopen it and verify the original note and pin count.
+- Shrink the window to phone width. Place a pin near each corner, type enough text to grow the note, and verify Save and Delete stay visible. Cancel each draft with Esc.
+- Compare the two marker rings with the actual PNG returned by the agent. Confirm the dock and editor are absent from the capture.
 
 ## Visual & UX Inspection Checklist
 - Open the captured **overlay screenshot**, **composited MCP PNG**, and **resolved-pins screenshot**.

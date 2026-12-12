@@ -521,15 +521,18 @@ export class PinStore {
     });
   }
 
-  public getStats(): { openCount: number; resolvedCount: number; totalCount: number; openBatchCount: number } {
+  public getStats(): { openCount: number; resolvedCount: number; totalCount: number; openBatchCount: number; resolvedBatchCount: number } {
     const store = this.readStore();
     let openCount = 0;
     let resolvedCount = 0;
+    const batchKeys = new Set<string>();
     const openBatchKeys = new Set<string>();
     for (const pin of store.pins) {
+      const key = normalizeBatchId(pin.batchId) ?? `legacy:${extractOrigin(pin.url)}`;
+      batchKeys.add(key);
       if (pin.status === 'open') {
         openCount += 1;
-        openBatchKeys.add(normalizeBatchId(pin.batchId) ?? `legacy:${extractOrigin(pin.url)}`);
+        openBatchKeys.add(key);
       } else {
         resolvedCount += 1;
       }
@@ -539,6 +542,7 @@ export class PinStore {
       resolvedCount,
       totalCount: store.pins.length,
       openBatchCount: openBatchKeys.size,
+      resolvedBatchCount: batchKeys.size - openBatchKeys.size,
     };
   }
 }
