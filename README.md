@@ -1,28 +1,35 @@
 # Pin-to-Prompt
 
-Click UI elements directly on `localhost` (or any web page), jot a short note per pin, and tell **Claude Code, Codex, Gemini, Cursor, Windsurf, or Pi** **"fix my pins"** with zero copy-paste.
+Click a UI bug in Chrome, add a note and paste **Fix pins #1** into your coding agent. It gets an annotated screenshot, DOM selectors, styles and component hints.
 
-Pin-to-Prompt combines a lightweight **Manifest V3 Chrome Extension** (`packages/extension`) with a **universal MCP server & bridge** (`packages/mcp`) that delivers numbered DOM selectors, React/Vue/Svelte component hints, computed styles, recent console errors, and an annotated page screenshot straight to your coding agent.
+Works with **Claude Code, Claude Desktop, Codex, Gemini, Antigravity, Cursor, Windsurf and Pi**. [Try the demo](https://pin-to-prompt.vercel.app/).
 
-## 2-Step Setup
+## Install in two steps
 
-### 1. Install the Chrome extension
+1. **[Download the Chrome extension ZIP](https://pin-to-prompt.vercel.app/pin-to-prompt-extension.zip)** and unzip it. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select the extracted folder.
+2. **Pair your agent.** Run this in a terminal with Node.js 20+ installed. If the package isn't available on npm yet, use [local setup](#local-setup).
 
-- Load the extension in Chrome (or Chromium / Arc / Brave):
-  - From source: run `npm install && npm run build:all`, open `chrome://extensions`, turn on **Developer mode**, and click **Load unpacked** on `packages/extension/dist`.
-  - Packaging for Chrome Web Store: run `npm run package:extension` to produce `packages/extension/pin-to-prompt-extension.zip`.
+   ```sh
+   npx -y pin-to-prompt-mcp init
+   ```
 
-### 2. Run one command to configure all installed agents & auto-pair
+Open the pairing link in Chrome if another browser opens. Reload your agent. Press **Alt+Shift+P** (**Option+Shift+P** on Mac) on a web page or localhost, click an element and press Enter to save your note. **Send to Agent** copies the batch prompt. Paste it into your chat.
 
-```bash
-npx -y pin-to-prompt-mcp init
-```
+**No MCP yet?** Use **Copy Prompt** after step 1 to paste the full text anywhere. Esc cancels a note or exits Pin Mode.
 
-(Working from a local checkout? Run `node packages/mcp/dist/cli.js init --local`.)
+<details>
+<summary>Pairing help and privacy</summary>
 
-`init` automatically:
-1. Detects installed coding agents (**Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, **Cursor**, **Windsurf**, **Claude Desktop**, and **Pi**) and registers `pin-to-prompt` idempotently without overwriting existing config entries.
-2. Opens a short-lived `http://127.0.0.1:47832/pair#<nonce>` confirmation tab so the Chrome extension pairs automatically in one click with no manual token copy-paste.
+- Installed Chrome's extension second? Click **Retry pairing**. After 60 seconds, run `npx -y pin-to-prompt-mcp pair` for a fresh link.
+- Run `npx -y pin-to-prompt-mcp status` to check the local bridge, token initialization, agent registrations and open batches. A saved token alone doesn't confirm Chrome is paired.
+- If the bridge is offline, open or reload your agent or choose **Copy instead**. Your pins stay on the page.
+- Pin-to-Prompt uses a local bridge by default. It requires no account and uploads nothing to a Pin-to-Prompt cloud. Your agent or a remote bridge you configure may send data elsewhere.
+- Use **Redact** and drag over sensitive areas before sending. Pixelation affects the screenshot only. Check DOM text, page URLs and console logs separately.
+
+</details>
+
+<details>
+<summary>Advanced setup, batch routing, webhooks and remote bridges</summary>
 
 Useful `init` / `pair` flags:
 - `--dry-run`: preview detected agents and planned edits without changing files
@@ -30,14 +37,6 @@ Useful `init` / `pair` flags:
 - `--local`: register `node /abs/path/to/packages/mcp/dist/cli.js` instead of `npx -y pin-to-prompt-mcp`
 - `--no-open`: print the 1-click pairing URL without launching a browser
 - `pin-to-prompt-mcp pair`: re-open a fresh 60-second pairing link anytime without editing agent configs
-
-### 3. Start pinning
-
-1. Start or reload your configured coding agent (or run `npx -y pin-to-prompt-mcp --daemon`) and confirm the extension popup shows a green **Connected** badge.
-2. On any page (such as your `localhost` app), press `Alt+Shift+P` or click **Start Pin Mode** in the extension popup.
-3. Click any element to drop a numbered pin, type your note, and press `Enter` (`Esc` cancels cleanly).
-4. Optional: click **Redact** in the floating dock and drag over sensitive areas. Press Esc to finish. The screenshot sent to the agent is pixelated in those areas.
-5. Click **Send to Agent** (or **Copy** for a standalone Markdown prompt without MCP). Pin-to-Prompt saves your submission as an isolated numbered batch (for example `#4`) and copies `Fix pins #4` to your clipboard: just paste into any agent chat and press `Enter`.
 
 ## Multi-Project Batch Routing
 
@@ -69,25 +68,37 @@ npx -y pin-to-prompt-mcp --daemon
 - Exposes authenticated **Streamable HTTP MCP** at `POST http://127.0.0.1:47832/mcp` (accepts `Authorization: Bearer <token>` or `X-Pin-Token: <token>`) alongside the Chrome extension endpoints (`/health`, `/pins`, `/pins/resolve`, `/pair`).
 - In the Chrome extension popup, open **Manual / Remote HTTPS bridge** (**Connection settings** when paired) to edit **Bridge URL** (local `http://127.0.0.1:47832` or a remote `https://...` endpoint) and **Pairing token** (`pin-to-prompt-mcp --print-token`) at any time.
 
-## How It Works
-
-- **Extension (`packages/extension`):** Manifest V3 Shadow DOM overlay, element hover inspector, autofocused inline note popovers, optional irreversible pixelation redaction, `OffscreenCanvas` annotated screenshot compositing, and 1-click `/pair#<nonce>` auto-pairing.
-- **MCP Server & Bridge (`packages/mcp`):** Exposes `get_pins` (structured DOM context + annotated PNG image block), `resolve_pins`, and `clear_pins` over both stdio (default) and Streamable HTTP (`/mcp`), backed by a token-authenticated HTTP bridge and a multi-session-safe disk store in `~/.pin-to-prompt/`.
-- **Web App (`src/`):** Standalone browser screenshot annotator builds at the repository root (`npm run build`).
-
-## Build, Test & Package
-
-```bash
-npm run build:all
-npm test                 # real Chromium + unpacked extension + live MCP/CLI E2E suite
-npm run package:extension
-npm pack --workspace=packages/mcp --dry-run
-```
-
-For real human-like exploratory QA, run the AI user-journey prompts in [`tests/journeys/`](tests/journeys/README.md) against the built extension and MCP server.
-
 Environment overrides:
 - `PIN_TO_PROMPT_PORT`: bridge port (default `47832`).
 - `PIN_TO_PROMPT_DIR`: config and store directory (default `~/.pin-to-prompt`).
 - `PIN_TO_PROMPT_TARGETS_URL`: optional orchestrator/IDE targets webhook base URL (`GET /targets`, `POST /dispatch`).
 - `PIN_TO_PROMPT_TARGETS_TOKEN`: optional Bearer token sent to the targets webhook.
+
+</details>
+
+## Local setup
+
+From a [source checkout](https://github.com/LeonMiltiadou/pin-to-prompt/archive/refs/heads/main.zip), run each command in the extracted folder. Keep the folder in place so your agent can launch the local server.
+
+```sh
+npm ci
+npm run build:all
+node packages/mcp/dist/cli.js init --local
+```
+
+If needed, load `packages/extension/dist` in Chrome using step 1. Use `node packages/mcp/dist/cli.js` in place of `npx -y pin-to-prompt-mcp` for other commands.
+
+<details>
+<summary>Development and verification</summary>
+
+```sh
+npm run dev
+npx playwright install chromium
+npm test
+npm run package:extension
+npm pack --workspace=packages/mcp --dry-run
+```
+
+The Vite build includes the installable ZIP. The [journey prompts](tests/journeys/README.md) cover the built site, unpacked Chrome extension and live MCP server alongside the end-to-end suite.
+
+</details>

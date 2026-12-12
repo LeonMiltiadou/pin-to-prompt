@@ -7,8 +7,8 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const mcpCliPath = path.join(rootDir, 'packages', 'mcp', 'dist', 'cli.js');
 const extManifestPath = path.join(rootDir, 'packages', 'extension', 'dist', 'manifest.json');
 
-if (!fs.existsSync(mcpCliPath) || !fs.existsSync(extManifestPath)) {
-  process.stdout.write('Building packages/mcp and packages/extension before running E2E suite...\n');
+if (!fs.existsSync(path.join(rootDir, 'dist', 'index.html')) || !fs.existsSync(mcpCliPath) || !fs.existsSync(extManifestPath)) {
+  process.stdout.write('Building site, MCP and extension before running E2E suite...\n');
   const buildRes = spawnSync('npm', ['run', 'build:all'], {
     cwd: rootDir,
     stdio: 'inherit',
@@ -18,12 +18,7 @@ if (!fs.existsSync(mcpCliPath) || !fs.existsSync(extManifestPath)) {
   }
 }
 
-const playwrightBin = path.join(
-  rootDir,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'playwright.cmd' : 'playwright',
-);
+const playwrightCli = path.join(rootDir, 'node_modules', '@playwright', 'test', 'cli.js');
 
 const extraArgs = process.argv.slice(2);
 const needsXvfb = process.platform === 'linux' && !process.env.DISPLAY;
@@ -39,7 +34,7 @@ if (needsXvfb) {
 
   const res = spawnSync(
     'xvfb-run',
-    ['-a', '--server-args=-screen 0 1440x900x24', playwrightBin, 'test', ...extraArgs],
+    ['-a', '--server-args=-screen 0 1440x900x24', process.execPath, playwrightCli, 'test', ...extraArgs],
     {
       cwd: rootDir,
       stdio: 'inherit',
@@ -49,7 +44,7 @@ if (needsXvfb) {
   process.exit(res.status ?? 1);
 }
 
-const res = spawnSync(playwrightBin, ['test', ...extraArgs], {
+const res = spawnSync(process.execPath, [playwrightCli, 'test', ...extraArgs], {
   cwd: rootDir,
   stdio: 'inherit',
   env: process.env,

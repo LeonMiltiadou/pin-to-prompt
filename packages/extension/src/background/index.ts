@@ -48,6 +48,7 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
 
   try {
     const res = await fetch(`${settings.serverUrl}/health`, {
+      signal: AbortSignal.timeout(2500),
       method: 'GET',
       headers: {
         'X-Pin-Token': settings.token,
@@ -332,10 +333,17 @@ async function handlePairWithNonce(
   };
 }
 
+function canPin(url?: string): boolean {
+  if (!url || !/^https?:\/\//.test(url)) return false;
+  const { hostname, pathname } = new URL(url);
+  return hostname !== 'chromewebstore.google.com' &&
+    !(hostname === 'chrome.google.com' && pathname.startsWith('/webstore'));
+}
+
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'toggle-pin-mode') return;
   const tab = await getActiveTab();
-  if (!tab?.id || !tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
+  if (!tab?.id || !canPin(tab.url)) {
     return;
   }
   try {
@@ -350,8 +358,8 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     switch (message.type) {
       case 'TOGGLE_ACTIVE_TAB': {
         const tab = await getActiveTab();
-        if (!tab?.id || !tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
-          sendResponse({ ok: false, error: 'Open an http:// or https:// page to drop pins.' });
+        if (!tab?.id || !canPin(tab.url)) {
+          sendResponse({ ok: false, error: 'Open a regular web page or localhost tab to start pinning.' });
           return;
         }
         const state = await togglePinModeOnTab(tab.id);
@@ -361,12 +369,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
 
       case 'GET_ACTIVE_TAB_STATE': {
         const tab = await getActiveTab();
-        if (!tab?.id) {
-          sendResponse({ active: false, pinCount: 0, supported: false });
-          return;
-        }
-        const supported = Boolean(tab.url && (tab.url.startsWith('http://') || tab.url.startsWith('https://')));
-        if (!supported) {
+        if (!tab?.id || !canPin(tab.url)) {
           sendResponse({ active: false, pinCount: 0, supported: false });
           return;
         }

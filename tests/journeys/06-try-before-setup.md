@@ -1,0 +1,10 @@
+# Journey 06 - Try the demo, then install in reverse order
+
+Act as a first-time visitor. Use real Chromium and the built site on an ephemeral loopback port. Start with an empty browser profile and an isolated temporary home and store. Keep all bridge commands on a separate ephemeral port. Never include a pairing link or token in your report.
+
+1. At desktop and phone widths, click the broken Checkout button. Can you tell what you paste and what the agent receives? Open the screenshot, compare its pin to the clipped label, then reset. Check the console and copy the setup command. Confirm the clipboard contains exactly `npx -y pin-to-prompt-mcp init`.
+2. Run the built CLI's `status` with no agents or store. Confirm nothing was created. Run `init --no-pair` on a clean PATH using an absolute Node executable. Can you copy the generic MCP JSON? Then run `init --only cursor --local --no-open` and follow the printed link in Chromium before installing.
+3. Expect help within about two seconds. Download and unzip the site’s extension, load it in this same profile, then click **Retry pairing** in the original tab. Confirm success, no remaining URL fragment, and a clear instruction to reload the agent. If the link expires, follow the fresh-link instructions.
+4. Open the extension on a blank tab. Look for an explanation without a disabled start button. On the demo site, activate Pin Mode, check the first-pin hint, press Esc and start again. Pin Checkout and save the note “Make the full Checkout label visible.”
+5. With the temporary pairing server stopped, click **Send to Agent**. Does **Copy instead** copy the note and real selector? Confirm the pin remains. Start the built daemon in the same isolated store and retry. Compare the real MCP report, annotated PNG and batch pointer to the demo. Check that `status` counts the open batch without printing secrets.
+6. Inspect screenshots at each step. Report dead ends, unclear wording and clipping. Close only your own browser, daemon and site, and remove temporary profiles.

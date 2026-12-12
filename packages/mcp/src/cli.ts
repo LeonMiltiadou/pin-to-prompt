@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
+import { probeExistingBridge, requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
 import {
   BRIDGE_HOST,
+  getRuntimePaths,
+  readValidConfig,
   loadOrCreateConfig,
   resolvePort,
   resolveTargetsToken,
   resolveTargetsUrl,
 } from './config.js';
-import { configureAgents, formatInitSummary, openUrlInBrowser } from './init.js';
+import { configuredAgents, configureAgents, formatInitSummary, openUrlInBrowser } from './init.js';
 import { DEFAULT_PAIR_TTL_MS, PairingManager } from './pairing.js';
 import { createPinMcpServer } from './server.js';
 import { PinStore } from './store.js';
@@ -22,6 +24,7 @@ function printHelp(): void {
       'Usage:',
       '  pin-to-prompt-mcp                 Start the stdio MCP server and localhost bridge',
       '  pin-to-prompt-mcp init [flags]    Auto-configure installed coding agents and pair Chrome extension',
+      '  pin-to-prompt-mcp status          Check the bridge, pairing, agents and open batches',
       '  pin-to-prompt-mcp pair [flags]    Open a 1-click pairing link for the Chrome extension',
       '  pin-to-prompt-mcp --daemon        Run persistent HTTP bridge + Streamable HTTP /mcp endpoint (no stdio)',
       '  pin-to-prompt-mcp --setup         Print pairing token and manual MCP config snippets',
@@ -136,17 +139,17 @@ async function runPairFlow(options: {
   const host = BRIDGE_HOST;
   const timeoutMs = options.timeoutMs ?? DEFAULT_PAIR_TTL_MS;
 
+  function showLink(pairUrl: string, expiresInMs: number): void {
+    process.stdout.write(`Pairing link (expires in ${Math.round(expiresInMs / 1000)}s):\n  ${pairUrl}\n`);
+    if (!options.noOpen) openUrlInBrowser(pairUrl);
+    process.stdout.write('Open the link in Chrome if it did not open there automatically.\n');
+  }
+
   // 1. Reuse an already-running bridge if one is listening on this port
   const existing = await requestPairNonceFromRunningBridge(host, options.port, options.token);
   if (existing.ok) {
     process.stdout.write(`Reusing running bridge at http://${host}:${options.port}\n`);
-    process.stdout.write(`Pairing link (expires in ${Math.round(existing.expiresInMs / 1000)}s):\n  ${existing.pairUrl}\n`);
-    if (!options.noOpen) {
-      const opened = openUrlInBrowser(existing.pairUrl);
-      if (opened) {
-        process.stdout.write('Opened pairing link in your default browser.\n');
-      }
-    }
+    showLink(existing.pairUrl, existing.expiresInMs);
     return true;
   }
 
@@ -176,10 +179,7 @@ async function runPairFlow(options: {
     const retry = await requestPairNonceFromRunningBridge(host, options.port, options.token);
     if (retry.ok) {
       process.stdout.write(`Reusing running bridge at http://${host}:${options.port}\n`);
-      process.stdout.write(`Pairing link (expires in ${Math.round(retry.expiresInMs / 1000)}s):\n  ${retry.pairUrl}\n`);
-      if (!options.noOpen) {
-        openUrlInBrowser(retry.pairUrl);
-      }
+      showLink(retry.pairUrl, retry.expiresInMs);
       return true;
     }
   }
@@ -193,18 +193,7 @@ async function runPairFlow(options: {
 
   const created = pairing.createNonce();
   const pairUrl = `http://${bridge.host}:${bridge.port}/pair#${created.nonce}`;
-  process.stdout.write(`Pairing link (expires in ${Math.round(created.expiresInMs / 1000)}s):\n  ${pairUrl}\n`);
-
-  if (!options.noOpen) {
-    const opened = openUrlInBrowser(pairUrl);
-    if (opened) {
-      process.stdout.write('Opened pairing link in your default browser. Waiting for extension confirmation...\n');
-    } else {
-      process.stdout.write('Open the link above in Chrome to finish pairing.\n');
-    }
-  } else {
-    process.stdout.write('Open the link above in Chrome to finish pairing.\n');
-  }
+  showLink(pairUrl, created.expiresInMs);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelWait: ((reason: 'cancelled') => void) | null = null;
@@ -225,7 +214,7 @@ async function runPairFlow(options: {
     if (outcome === 'paired') {
       // Allow the extension's immediate /health verification request to complete cleanly
       await new Promise((r) => setTimeout(r, 1200));
-      process.stdout.write('Paired! Your Chrome extension is connected.\n');
+      process.stdout.write('Chrome paired.\n');
       return true;
     }
     if (outcome === 'timeout') {
@@ -301,6 +290,22 @@ async function main(): Promise<void> {
   const portOverride = parsePortOverride(args);
   const port = resolvePort(portOverride);
 
+  if (subcommand === 'status') {
+    const paths = getRuntimePaths();
+    const config = readValidConfig(paths.configPath);
+    const running = config && await probeExistingBridge(BRIDGE_HOST, port, config.token, 650);
+    const stats = new PinStore(paths.baseDir).getStats();
+    process.stdout.write([
+      `Bridge: ${running ? 'running' : 'not running'} (http://${BRIDGE_HOST}:${port})`,
+      `Pairing token initialized: ${config ? 'yes' : 'no'}`,
+      `Configured agents: ${configuredAgents().join(', ') || 'none'}`,
+      `Open batches: ${stats.openBatchCount}`,
+      ...(config && args.includes('--print-token') ? [config.token] : []),
+      '',
+    ].join('\n'));
+    return;
+  }
+
   if (subcommand === 'init') {
     const dryRun = args.includes('--dry-run');
     const local = args.includes('--local');
@@ -316,7 +321,8 @@ async function main(): Promise<void> {
       dryRun,
       only: only.length > 0 ? only : undefined,
     });
-    process.stdout.write(formatInitSummary(results, { dryRun, local, port }));
+    const summary = formatInitSummary(results, { dryRun, local, port, cliPath });
+    process.stdout.write(summary);
 
     const hasErrors = results.some((r) => r.status === 'error');
     if (dryRun || noPair) {
@@ -325,13 +331,13 @@ async function main(): Promise<void> {
     }
 
     const { config, paths } = loadOrCreateConfig();
-    await runPairFlow({
+    const paired = await runPairFlow({
       token: config.token,
       baseDir: paths.baseDir,
       port,
       noOpen,
     });
-    if (hasErrors) process.exitCode = 1;
+    if (!paired || hasErrors) process.exitCode = 1;
     return;
   }
 

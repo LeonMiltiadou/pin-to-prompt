@@ -65,7 +65,6 @@ export class PinStore {
 
   constructor(overrideDir?: string) {
     this.paths = getRuntimePaths(overrideDir);
-    ensureDirectories(this.paths);
   }
 
   private withLock<T>(fn: () => T): T {
@@ -120,7 +119,6 @@ export class PinStore {
   }
 
   public readStore(): PinStoreData {
-    ensureDirectories(this.paths);
     if (!fs.existsSync(this.paths.storePath)) {
       return createEmptyStore();
     }

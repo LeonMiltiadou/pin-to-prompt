@@ -78,7 +78,7 @@ export function loadOrCreateConfig(overrideDir?: string): { config: BridgeConfig
   ensureDirectories(paths);
 
   if (fs.existsSync(paths.configPath)) {
-    const existing = readValidConfig(paths.configPath);
+    const existing = readValidConfig(paths.configPath, true);
     if (existing) {
       return { config: existing, paths };
     }
@@ -100,7 +100,7 @@ export function loadOrCreateConfig(overrideDir?: string): { config: BridgeConfig
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EEXIST') {
-      const existing = readValidConfig(paths.configPath);
+      const existing = readValidConfig(paths.configPath, true);
       if (existing) {
         return { config: existing, paths };
       }
@@ -114,13 +114,13 @@ export function loadOrCreateConfig(overrideDir?: string): { config: BridgeConfig
   }
 }
 
-function readValidConfig(configPath: string): BridgeConfig | null {
+export function readValidConfig(configPath: string, securePermissions = false): BridgeConfig | null {
   try {
     const raw = fs.readFileSync(configPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<BridgeConfig>;
     if (typeof parsed.token === 'string' && parsed.token.trim().length >= 16) {
       try {
-        fs.chmodSync(configPath, 0o600);
+        if (securePermissions) fs.chmodSync(configPath, 0o600);
       } catch {
         // Ignore on non-POSIX filesystems
       }

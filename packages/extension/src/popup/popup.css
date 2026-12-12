@@ -67,8 +67,8 @@ button:disabled { cursor: default; opacity: .7 }
   border-radius: 11px;
 }
 #toggle-btn.is-active { background: #333338; color: white }
-#toggle-btn:disabled { background: #29292e; color: var(--muted); box-shadow: none }
-#toggle-btn:disabled :is(kbd,svg) { display: none }
+#toggle-btn[hidden] { display: none }
+#page-hint[role] { padding: 12px; background: #ffffff0a; border-radius: 10px; font-size: 13px; color: #faf9fc }
 kbd { font: 600 11px/14px Arial, sans-serif; margin-left: auto; padding: 4px 7px; background: #13060016; border: 1px solid #1306001a; border-radius: 6px }
 p, #counts-row, .panel { color: var(--muted); font-size: 12px }
 p { margin: 10px 2px 0 }

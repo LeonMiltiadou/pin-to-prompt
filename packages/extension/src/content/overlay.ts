@@ -66,7 +66,7 @@ function queryMainBridgeErrors(): ConsoleErrorEntry[] {
 class PinToPromptOverlay {
   private active = false;
   private blurMode = false;
-  private bridgeState: BridgeConnectionState = 'offline';
+  private bridgeState: BridgeConnectionState = 'unconfigured';
   private pins: PinWithElement[] = [];
   private redactions: RedactionBox[] = [];
   private activePinId: string | null = null;
@@ -247,6 +247,7 @@ class PinToPromptOverlay {
         <span class="ptp-dot"></span>
         <span class="ptp-count">0 pins</span>
       </div>
+      <span class="ptp-start-hint">Click any element to pin · Esc to exit</span>
       <div class="ptp-divider"></div>
       <button type="button" class="ptp-dock-btn ptp-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3" stroke-dasharray="3 3"/><path d="M7 12h10" stroke-width="4"/></svg>
@@ -292,7 +293,13 @@ class PinToPromptOverlay {
     });
     this.sendBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      void this.handleSendToAgent();
+      if (this.needsPairing) {
+        void this.copyTextToClipboard('npx -y pin-to-prompt-mcp init').then(copied => {
+          this.showToast(copied ? 'Copied setup command · Run it in your terminal, then reload your agent.' : 'Run npx -y pin-to-prompt-mcp init in your terminal.');
+        });
+      } else {
+        void this.handleSendToAgent();
+      }
     });
     this.copyBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -881,6 +888,10 @@ class PinToPromptOverlay {
     }
   }
 
+  private get needsPairing(): boolean {
+    return this.bridgeState === 'unconfigured' || this.bridgeState === 'unauthorized';
+  }
+
   private updateDockState(): void {
     if (!this.dock) return;
     const savedPins = this.pins.filter((p) => !p.isNew || p.note.trim().length > 0);
@@ -906,25 +917,28 @@ class PinToPromptOverlay {
     this.statusDot.parentElement!.title = this.bridgeState === 'connected' ? 'Connected to bridge' : 'Copy available without a bridge';
     this.blurBtn.setAttribute('aria-pressed', String(this.blurMode));
     this.blurBtn.classList.toggle('is-active', this.blurMode);
+    this.dock.querySelector<HTMLElement>('.ptp-start-hint')!.hidden = this.pins.length > 0 || this.blurMode;
+    const offline = this.bridgeState === 'offline';
     this.copyBtn.disabled = count === 0;
+    this.copyBtn.classList.toggle('is-primary', this.needsPairing || offline);
+    this.copyBtn.querySelector('span')!.textContent = this.needsPairing ? 'Copy Prompt' : offline ? 'Copy instead' : 'Copy';
     this.clearBtn.disabled = count === 0 && this.redactions.length === 0;
 
     if (this.bridgeState !== 'connected' && this.targetPickerEl) this.removeTargetPicker();
     if (!this.isSending) {
       this.sendBtn.style.width = '';
       this.sendBtn.removeAttribute('aria-label');
-      const activeTarget = this.getSelectedTarget();
-      this.sendBtn.disabled = count === 0 || this.bridgeState !== 'connected';
+      const activeTarget = this.bridgeState === 'connected' && this.getSelectedTarget();
+      this.sendBtn.disabled = count === 0 && !this.needsPairing;
       this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
-      this.sendBtn.textContent = activeTarget ? 'Send' : 'Send to Agent';
-      if (this.bridgeState === 'connected') {
+      if (this.needsPairing) {
+        this.sendBtn.textContent = this.bridgeState === 'unauthorized' ? 'Reconnect MCP' : 'Connect MCP';
+        this.sendBtn.title = 'Copy the terminal command to connect your coding agent';
+      } else {
+        this.sendBtn.textContent = activeTarget ? 'Send' : 'Send to Agent';
         this.sendBtn.title = activeTarget
           ? `Send pins directly to ${activeTarget.name}`
-          : 'Send pins + annotated screenshot to local MCP server';
-      } else if (this.bridgeState === 'unauthorized' || this.bridgeState === 'unconfigured') {
-        this.sendBtn.title = 'Add your pairing token in the Pin-to-Prompt extension popup to connect';
-      } else {
-        this.sendBtn.title = 'Local MCP server offline - use Copy or start pin-to-prompt-mcp';
+          : 'Send pins + annotated screenshot to your coding agent';
       }
     }
 
@@ -1226,17 +1240,15 @@ class PinToPromptOverlay {
     }
   }
 
-  private async refreshBridgeHealth(): Promise<void> {
+  private async refreshBridgeHealth(): Promise<BridgeConnectionState> {
     try {
       const res = (await chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' })) as BridgeHealthResult | undefined;
-      if (res?.status) {
-        this.bridgeState = res.status;
-        this.updateDockState();
-      }
+      this.bridgeState = res?.status ?? 'offline';
     } catch {
       this.bridgeState = 'offline';
-      this.updateDockState();
     }
+    this.updateDockState();
+    return this.bridgeState;
   }
 
   private async syncResolvedFromBridge(): Promise<void> {
@@ -1282,6 +1294,21 @@ class PinToPromptOverlay {
     this.recomputePinPositions();
     if (this.pins.length === 0) return;
 
+    if (this.isSending) return;
+    if (this.bridgeState === 'offline') {
+      if (await this.refreshBridgeHealth() === 'offline') {
+        this.showOfflineHelp();
+        return;
+      }
+      if (this.needsPairing || this.isSending) return;
+      // Restore the picker before sending so a reconnect cannot silently reroute a batch.
+      await this.refreshTargets();
+      if (this.isSending || !this.active || !this.pins.length) return;
+      if (this.getSelectedTarget()) {
+        this.showToast('Reconnected · Check your target, then send again.');
+        return;
+      }
+    }
     const selectedTarget = this.getSelectedTarget();
 
     const sentPins = [...this.pins];
@@ -1384,15 +1411,20 @@ class PinToPromptOverlay {
         }, 1800);
         return;
       }
-
-      throw new Error(response?.error || 'Could not reach local MCP bridge');
-    } catch (err: unknown) {
-      this.sendBtn.removeAttribute('aria-busy');
-      this.isSending = false;
-      this.updateDockState();
-      const msg = err instanceof Error ? err.message : 'Failed to send pins';
-      this.showToast(msg);
+    } catch {
+      // The service worker may have disconnected during capture or send.
     }
+    this.sendBtn.removeAttribute('aria-busy');
+    this.isSending = false;
+    if (await this.refreshBridgeHealth() === 'offline') {
+      this.showOfflineHelp();
+    } else {
+      this.showToast(this.needsPairing ? 'Reconnect MCP or copy your prompt.' : 'Could not send. Try again or copy your prompt.');
+    }
+  }
+
+  private showOfflineHelp(): void {
+    this.showToast('Open or reload your coding agent to start the bridge, or click Copy instead to paste now.');
   }
 
   private async handleCopyPrompt(): Promise<void> {

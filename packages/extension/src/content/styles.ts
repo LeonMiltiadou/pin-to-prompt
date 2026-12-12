@@ -11,7 +11,8 @@ export const OVERLAY_CSS = `
   direction: ltr !important;
 }
 :host([hidden]), :host::before, :host::after { display: none !important }
-:host([data-capture]) { visibility: hidden !important }
+/* A visible toast can override inherited visibility during a capture. */
+:host([data-capture]) { opacity: 0 !important; visibility: hidden !important }
 .ptp-layer {
   --accent: #ff805b;
   --green: #67dfaf;
@@ -153,6 +154,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
   padding: 7px;
   font-size: 12px;
 }
+.ptp-start-hint { padding: 0 6px; color: #dbdbe3 }
 .ptp-drag-handle { touch-action: none; cursor: grab; padding: 9px 5px; display: flex; color: #93939e }
 .ptp-drag-handle:active { cursor: grabbing }
 .ptp-status-pill {
@@ -173,14 +175,14 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .ptp-dock-btn, .ptp-save-btn { height: 34px; padding: 0 10px; white-space: nowrap; border-radius: 9px }
 .ptp-dock-btn.is-icon { width: 34px; padding: 0; color: var(--muted) }
 .ptp-dock-btn.is-active { background: #ff805b26; color: #ff9c7d }
-.ptp-save-btn, .ptp-send-btn.is-primary {
+.ptp-save-btn, .ptp-dock-btn.is-primary {
   background: var(--accent) linear-gradient(#ffffff16, transparent);
   color: var(--ink);
   box-shadow: inset 0 1px #ffffff38, 0 1px 3px #0003;
 }
 .ptp-save-btn { height: 29px; font-size: 12px }
-.ptp-save-btn:enabled:hover, .ptp-send-btn.is-primary:enabled:hover { background-color: #ff9776 }
-.ptp-save-btn:focus-visible, .ptp-send-btn.is-primary:focus-visible { outline-color: var(--ink) }
+.ptp-save-btn:enabled:hover, .ptp-dock-btn.is-primary:enabled:hover { background-color: #ff9776 }
+.ptp-save-btn:focus-visible, .ptp-dock-btn.is-primary:focus-visible { outline-color: var(--ink) }
 .ptp-send-btn.is-success { background: var(--green); opacity: 1 }
 .ptp-send-btn[aria-busy=true] { opacity: 1 }
 .ptp-send-btn[aria-busy=true]::before {

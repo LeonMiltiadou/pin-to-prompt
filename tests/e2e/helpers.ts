@@ -50,6 +50,7 @@ export async function getFreePort(): Promise<number> {
       const { port } = addr;
       server.close((err) => {
         if (err) reject(err);
+        else if (port === 47832) resolve(getFreePort());
         else resolve(port);
       });
     });
