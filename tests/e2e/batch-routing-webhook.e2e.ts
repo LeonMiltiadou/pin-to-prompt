@@ -88,7 +88,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     removeDirSafe(tempRoot);
   });
 
-  test('isolates numbered batches across origins, auto-copies "Fix pins #<n>", shows multi-batch directory on unfiltered get_pins(), and resolves/clears per batchId without touching other projects', async () => {
+  test('isolates numbered batches across origins, auto-copies "Check pin-to-prompt batch #<n> (get_pins) and fix the pins.", shows multi-batch directory on unfiltered get_pins(), and resolves/clears per batchId without touching other projects', async () => {
     const port = await getFreePort();
     const homeDir = `${tempRoot}/home`;
     const storeDir = `${tempRoot}/store`;
@@ -144,8 +144,8 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await noteInputA.press('Enter');
 
     await pageA.locator('#pin-to-prompt-root .ptp-send-btn').click();
-    await expect(pageA.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #1 · Copied "Fix pins #1"');
-    expect(await pageA.evaluate(() => navigator.clipboard.readText())).toBe('Fix pins #1');
+    await expect(pageA.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #1 · Copied "Check pin-to-prompt batch #1 (get_pins) and fix the pins."');
+    expect(await pageA.evaluate(() => navigator.clipboard.readText())).toBe('Check pin-to-prompt batch #1 (get_pins) and fix the pins.');
 
     // 2. Submit Batch #2 from Site B (distinct origin)
     const pageB = await context.newPage();
@@ -160,8 +160,8 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await noteInputB.press('Enter');
 
     await pageB.locator('#pin-to-prompt-root .ptp-send-btn').click();
-    await expect(pageB.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #2 · Copied "Fix pins #2"');
-    expect(await pageB.evaluate(() => navigator.clipboard.readText())).toBe('Fix pins #2');
+    await expect(pageB.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #2 · Copied "Check pin-to-prompt batch #2 (get_pins) and fix the pins."');
+    expect(await pageB.evaluate(() => navigator.clipboard.readText())).toBe('Check pin-to-prompt batch #2 (get_pins) and fix the pins.');
 
     // 3. Connect real Streamable HTTP MCP client and verify multi-project routing & isolation
     const client = new Client({ name: 'e2e-batch-client', version: '1.0.0' });
@@ -267,7 +267,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       await noteInputB.fill('Second pin added on Analytics Studio');
       await noteInputB.press('Enter');
       await pageB.locator('#pin-to-prompt-root .ptp-send-btn').click();
-      await expect(pageB.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #3 · Copied "Fix pins #3"');
+      await expect(pageB.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #3 · Copied "Check pin-to-prompt batch #3 (get_pins) and fix the pins."');
 
       const preservedBatch2 = await client.callTool({
         name: 'get_pins',
@@ -456,7 +456,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       await activatePinModeOnPage(popupPage, appPage);
       await expect(appPage.locator('#pin-to-prompt-root .ptp-target-trigger')).toContainText('Billing Frontend');
 
-      // 7. Simulate dispatch webhook outage -> batch #2 still saves safely & Chrome falls back to copying "Fix pins #2"
+      // 7. Simulate dispatch webhook outage -> batch #2 still saves safely & Chrome falls back to copying "Check pin-to-prompt batch #2 (get_pins) and fix the pins."
       webhook.setFailDispatch(true);
       await appPage.locator('#dark-webhook-btn').click();
       await expect(noteInput).toBeVisible();
@@ -465,9 +465,9 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
       await appPage.locator('#pin-to-prompt-root .ptp-send-btn').click();
       await expect(appPage.locator('#pin-to-prompt-root .ptp-toast')).toContainText(
-        'Saved as #2 (dispatch failed) · Copied "Fix pins #2"',
+        'Saved as #2 (dispatch failed) · Copied "Check pin-to-prompt batch #2 (get_pins) and fix the pins."',
       );
-      expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Fix pins #2');
+      expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Check pin-to-prompt batch #2 (get_pins) and fix the pins.');
 
       const getBatch2 = await client.callTool({
         name: 'get_pins',
@@ -504,7 +504,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await local.click();
     await send.click();
     await expect(appPage.locator('.ptp-toast')).toContainText('Sent as #3');
-    expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Fix pins #3');
+    expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Check pin-to-prompt batch #3 (get_pins) and fix the pins.');
     expect(webhook.dispatches).toHaveLength(1);
   });
 });

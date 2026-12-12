@@ -142,6 +142,16 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       await capture(section);
     }
 
+    // Attach production and development React fiber shapes to the two live DOM targets.
+    await appPage.evaluate(() => {
+      Object.assign(document.querySelector('#upgrade-btn')!, {
+        __reactFiber$test: { type: 'button', return: { type: function dd() {} } },
+      });
+      Object.assign(document.querySelector('#dark-webhook-btn')!, {
+        __reactFiber$test: { type: 'button', return: { type: function CheckoutButton() {} } },
+      });
+    });
+
     // 6. Drop Pin #1 on the light section CTA button and save with Enter
     await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
     const noteInput = appPage.locator('#pin-to-prompt-root .ptp-note-input');
@@ -206,11 +216,12 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     const sendBtn = appPage.locator('#pin-to-prompt-root .ptp-send-btn');
     await expect(sendBtn).toBeEnabled();
     await sendBtn.click();
-    await expect(appPage.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #1 · Copied "Fix pins #1"');
+    await expect(appPage.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #1 · Copied "Check pin-to-prompt batch #1 (get_pins) and fix the pins."');
     const autoCopiedPointer = await appPage.evaluate(() => navigator.clipboard.readText());
-    expect(autoCopiedPointer).toBe('Fix pins #1');
+    expect(autoCopiedPointer).toBe('Check pin-to-prompt batch #1 (get_pins) and fix the pins.');
 
     await capture('sent');
+    await appPage.locator('.ptp-toast').screenshot({ path: test.info().outputPath('toast.png'), animations: 'disabled' });
     // 11. Verify /mcp enforces auth (401 without valid auth) and rejects evil cross-origin (403)
     const unauthMcp = await fetch(`${daemon.baseUrl}/mcp`, {
       method: 'POST',
@@ -267,6 +278,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       const reportText = content[0].text || '';
       expect(reportText).toContain('Align CTA button vertically with billing heading');
       expect(reportText).toContain('Increase text contrast on the dark webhook button');
+      expect(reportText.match(/\*\*Component:\*\* .+/g)).toEqual(['**Component:** `CheckoutButton`']);
       expect(reportText).toContain('#upgrade-btn');
       expect(reportText).toContain('#dark-webhook-btn');
       expect(reportText).toContain('Upgrade to Pro');

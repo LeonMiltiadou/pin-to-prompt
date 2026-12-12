@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -15,6 +16,14 @@ import {
   startBuiltDaemon,
   type DaemonHandle,
 } from './helpers.js';
+
+test('npm pack includes the companion skill', () => {
+  const args = ['pack', '--workspace=packages/mcp', '--dry-run', '--json'];
+  const npm = process.env.npm_execpath;
+  const output = npm ? execFileSync(process.execPath, [npm, ...args]) : execFileSync('npm', args);
+  const [pkg] = JSON.parse(output.toString());
+  expect(pkg.files).toContainEqual(expect.objectContaining({ path: 'SKILL.md' }));
+});
 
 function writeJson(filePath: string, data: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -155,7 +164,9 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
       mcpServers: { piTool: { command: 'pi-mcp', args: [] } },
     });
 
+    const port = await getFreePort();
     const cliEnv = {
+      PIN_TO_PROMPT_PORT: String(port),
       HOME: home,
       USERPROFILE: home,
       XDG_CONFIG_HOME: xdgConfigHome,
@@ -169,8 +180,27 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(dryRun.stdout.toLowerCase()).toContain('dry run');
     expect(fs.readFileSync(codexPath, 'utf8')).not.toContain('pin-to-prompt');
 
+    const skills = ['.claude', '.codex', '.gemini', '.gemini/config', '.cursor', '.pi/agent']
+      .map(root => path.join(home, root, 'skills', 'pin-to-prompt', 'SKILL.md'));
+    expect(dryRun.stdout).toContain('Skill: would install');
+    expect(dryRun.stdout).toContain(skills[1]);
+    expect(dryRun.stdout).not.toContain(skills[0]);
+    expect(skills.some(file => fs.existsSync(file))).toBe(false);
+    const unrelated = path.join(path.dirname(skills[1]), 'notes.txt');
+    fs.mkdirSync(path.dirname(unrelated), { recursive: true });
+    fs.writeFileSync(unrelated, 'keep');
+    const skipped = await runBuiltCli(['init', '--no-pair', '--no-skill'], cliEnv);
+    expect(skipped.code).toBe(0);
+    expect(skills.some(file => fs.existsSync(file))).toBe(false);
+
+    const gemini = await runBuiltCli(['init', '--only', 'gemini', '--no-pair'], cliEnv);
+    expect(gemini.code).toBe(0);
+    expect(gemini.stdout).toContain(skills[2]);
+    // --only gemini also configures Antigravity when detected.
+    expect(gemini.stdout).toContain(skills[3]);
+    expect(fs.existsSync(skills[1])).toBe(false);
+
     // 2. Start a real daemon on an ephemeral port and run `init --no-open --port <port>`
-    const port = await getFreePort();
     daemon = await startBuiltDaemon({ port, storeDir, homeDir: home });
 
     const firstInit = await runBuiltCli(['init', '--no-open', '--port', String(port)], cliEnv);
@@ -184,6 +214,13 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(status.stdout).toContain('Bridge: running');
     expect(status.stdout).toContain('Pairing token initialized: yes');
     expect(status.stdout).toContain('Configured agents: Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor, Windsurf, Claude Desktop, Pi');
+    expect(status.stdout).toContain('Installed skills: Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor, Pi');
+    const bundled = fs.readFileSync('packages/mcp/SKILL.md', 'utf8');
+    expect(bundled).toContain('name: pin-to-prompt');
+    expect(bundled).toContain('get_pins');
+    expect(bundled).toContain('resolve_pins');
+    for (const file of skills) expect(fs.readFileSync(file, 'utf8')).toBe(bundled);
+    const modified = skills.map(file => fs.statSync(file).mtimeMs);
     const pairMatch = new RegExp(`http://127\\.0\\.0\\.1:${port}/pair#([a-f0-9]{32})`).exec(firstInit.stdout);
     expect(pairMatch).toBeTruthy();
 
@@ -252,6 +289,13 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(secondInit.stdout).toContain('[up to date]');
     expect(secondInit.stdout).not.toContain('[configured]');
     expect(fs.readFileSync(codexPath, 'utf8')).toBe(codexToml);
+
+    expect(skills.map(file => fs.statSync(file).mtimeMs)).toEqual(modified);
+    expect(fs.readFileSync(unrelated, 'utf8')).toBe('keep');
+    fs.writeFileSync(skills[1], 'custom instructions');
+    const custom = await runBuiltCli(['init', '--only', 'codex', '--no-pair', '--port', String(port)], cliEnv);
+    expect(custom.stdout).toContain('kept existing file');
+    expect(fs.readFileSync(skills[1], 'utf8')).toBe('custom instructions');
 
     // 4. --print-token and --setup CLI flags output the daemon's real token
     const tokenRes = await runBuiltCli(['--print-token'], cliEnv);

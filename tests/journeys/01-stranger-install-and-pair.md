@@ -18,8 +18,10 @@ You are a developer who just discovered Pin-to-Prompt. You have never configured
    - Verify the status badge clearly tells a first-time user they are **Not paired**, and that the Quick Setup command (`npx -y pin-to-prompt-mcp init`) is immediately visible and legible.
    - Copy the command and check the clipboard and **Copied** feedback. Open **Manual / Remote HTTPS bridge** and verify **Save & Test** fits without scrolling. Check **Show** and **Hide** with a dummy value. Close the popup.
 2. **Run universal `init`:**
+   - Preview with `init --dry-run`, then run `init --no-skill --no-pair` on the isolated port. Check that neither creates a skill.
    - Run `node packages/mcp/dist/cli.js init --no-open --port <PORT>` inside the isolated `HOME` and `PIN_TO_PROMPT_DIR`.
    - Confirm it prints a clean summary configuring the detected agents, leaves all pre-existing unrelated settings untouched, and outputs a single-use `http://127.0.0.1:<PORT>/pair#<nonce>` link.
+   - Check `status` lists the skill for supported agents. Read each installed `pin-to-prompt/SKILL.md` and check it scopes retrieval and resolution to the requested batch. Confirm unrelated files survive.
    - Re-run `init --no-open --no-pair --port <PORT>` and confirm it reports `[up to date]` without duplicating config entries.
 3. **Complete 1-click browser pairing:**
    - Open the printed `http://127.0.0.1:<PORT>/pair#<nonce>` URL in Chromium.

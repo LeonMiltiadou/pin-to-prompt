@@ -15,6 +15,7 @@ This single command:
 2. Opens a short-lived `http://127.0.0.1:47832/pair#<nonce>` link so the Pin-to-Prompt Chrome extension pairs automatically with no manual token copy-paste.
 
 Useful flags:
+- `--no-skill`: skip the companion skill that `init` installs for Claude Code, Codex CLI, Gemini CLI / Antigravity, Cursor and Pi. Run `pin-to-prompt-mcp status` to see installed skills.
 - `--dry-run`: preview detected agents and planned edits without writing files
 - `--only claude-code,codex,cursor`: configure specific agents only
 - `--local`: register the local `node <cli-path>` binary instead of `npx -y pin-to-prompt-mcp`
@@ -27,7 +28,7 @@ Useful flags:
 | --- | --- |
 | `pin-to-prompt-mcp` | Default stdio MCP server + localhost bridge (`127.0.0.1:47832`) |
 | `pin-to-prompt-mcp init` | Configure all detected coding agents and pair the Chrome extension |
-| `pin-to-prompt-mcp status` | Check bridge health, token initialization, configured agents and open batches |
+| `pin-to-prompt-mcp status` | Check bridge health, token initialization, configured agents, installed skills and open batches |
 | `pin-to-prompt-mcp pair` | Generate and open a fresh 60-second 1-click pairing link |
 | `pin-to-prompt-mcp --daemon` | Run persistent HTTP-only bridge + Streamable HTTP MCP at `/mcp` (no stdio) |
 | `pin-to-prompt-mcp --setup` | Print pairing token and manual config snippets |

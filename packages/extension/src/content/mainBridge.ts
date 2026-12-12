@@ -83,7 +83,8 @@ interface MainBridgeWindow extends Window {
           | undefined;
         if (type && typeof type !== 'string') {
           const name = type.displayName || type.name || type.render?.displayName || type.render?.name;
-          if (name && !name.startsWith('_') && name !== 'Fragment' && name !== 'Suspense') {
+          const minified = /^\$?\u2060?[a-z]{1,2}$/.test(name ?? '');
+          if (name && !minified && !name.startsWith('_') && name !== 'Fragment' && name !== 'Suspense') {
             const src = fiber._debugSource as
               | { fileName?: string; lineNumber?: number; columnNumber?: number }
               | undefined;
