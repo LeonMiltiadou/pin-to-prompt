@@ -1,143 +1,164 @@
+@import '@fontsource/instrument-serif/latin-400-italic.css';
+@font-face {
+  font-family: 'DM Sans';
+  src: url('@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2');
+  font-weight: 100 1000;
+  font-display: swap;
+}
+@font-face {
+  font-family: Caveat;
+  src: url('@fontsource-variable/caveat/files/caveat-latin-wght-normal.woff2');
+  font-weight: 400 700;
+  font-display: swap;
+}
 :root {
-  color-scheme: dark;
-  --coral: #ff8967;
-  --muted: #b6b5bf;
-  --line: #ffffff21;
-  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-  color: #faf9fc;
-  background: #111114;
+  --ink: #22221f;
+  --paper: #faf8f1;
+  --coral: #ff6946;
+  --line: #d7d5cc;
+  --muted: #65655e;
+  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  color: var(--ink);
+  background: var(--paper);
+  font: 16px/1.45 'DM Sans', Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 * { box-sizing: border-box }
-body, h1, h2, p { margin: 0 }
-body { background: radial-gradient(ellipse at 75% 38%, #3c27263d, transparent 47%) }
-#root { width: min(1120px, 90%); margin: auto }
-button, a { color: inherit; font: inherit; cursor: pointer }
-button { padding: 0; border: 0; background: transparent }
-a { text-underline-offset: 3px }
-a:hover { color: var(--coral) }
-:focus-visible { outline: 3px solid #93cafd; outline-offset: 4px }
-code, kbd { font: .95em ui-monospace, Consolas, monospace }
-header, header strong, header a, .trust, .trust > *, .eyebrow, .command, .command span, .download,
-.bar, .lights, .shop, .checkout-row, .prompt, .prompt button, .payload, .payload button { display: flex; align-items: center; gap: 8px }
-header, .trust { justify-content: space-between; padding: 24px 0 }
-header { border-bottom: 1px solid var(--line); font-size: 15px }
-header a, .trust a, .download { text-decoration: none }
-header strong { font-size: 19px; letter-spacing: -.8px }
+body, h1, p { margin: 0 }
+#root {
+  margin: auto;
+  width: min(1190px, 88%);
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+button, a, summary { cursor: pointer; color: inherit; font: inherit }
+button { border: 0; background: none; padding: 0 }
+button:disabled { cursor: default }
+a { text-decoration: none }
+a:hover, summary:hover { text-decoration: underline; text-underline-offset: 3px }
+code, pre { font-family: var(--mono) }
+:focus-visible { outline: 3px solid #3963de; outline-offset: 4px }
+summary { list-style: none }
+summary::-webkit-details-marker { display: none }
+details[open] summary svg { transform: rotate(180deg) }
+header, header strong, a, button, summary, footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+header, footer { font-size: 14px; font-weight: 600 }
+header { padding: 30px 0; border-bottom: 1px solid var(--line); justify-content: space-between }
+header strong { font-size: 23px; letter-spacing: -1.2px; font-weight: 800 }
+footer {
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
+  gap: 14px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+footer a, summary, .source { gap: 4px }
 main {
   display: grid;
-  grid-template-columns: minmax(0, .92fr) minmax(0, 1fr);
-  gap: 32px 7%;
-  padding: clamp(42px, 7vh, 90px) 0;
+  grid-template-columns: minmax(0, .86fr) minmax(0, 1fr);
+  column-gap: 5%;
+  row-gap: 34px;
+  align-content: center;
+  flex: 1;
+  padding: 80px 0 46px;
 }
-.eyebrow { color: var(--coral); text-transform: uppercase; font-size: 12px; font-weight: 650; letter-spacing: 1.65px }
-h1 { margin: 18px 0; font-size: clamp(48px, 5.55vw, 75px); letter-spacing: -.065em; line-height: 1.02 }
-em { color: var(--coral); font-style: normal }
-.intro p { font-size: clamp(17px, 1.5vw, 20px); max-width: 46ch; text-wrap: pretty; color: #d3d2db }
-#install { counter-reset: step; display: grid; gap: 20px; max-width: 450px }
-.step { position: relative; padding-left: 40px }
-.step::before {
-  counter-increment: step; content: counter(step); position: absolute; left: 0; top: 10px;
-  width: 26px; height: 26px; display: grid; place-items: center;
-  font-size: 13px; font-weight: 650; color: #dbdbe3; border: 1px solid #ffffff36; border-radius: 50%;
+.intro { align-self: end }
+h1 {
+  font-size: clamp(60px, 6.5vw, 88px);
+  letter-spacing: -.068em;
+  font-weight: 780;
+  line-height: 1;
 }
-.command, .download { width: 100%; padding: 0 16px; min-height: 48px; border-radius: 11px; box-shadow: inset 0 1px #ffffff30, 0 2px 6px #0002 }
-.download { background: linear-gradient(#ff9471,#ff805b); color: #26100b; font-weight: 650; justify-content: center }
-.download:hover { filter: brightness(1.09); color: #17171b }
-.command { background: #212126; border: 1px solid var(--line); font-size: 14px; text-align: left; box-shadow: none }
-.command:hover { border-color: var(--coral) }
-.command span { font-size: 12px; margin-left: auto; gap: 5px; color: var(--coral) }
-.command span svg { width: 14px }
-.step p { margin-top: 8px; color: var(--muted); font-size: 13px; text-wrap: pretty }
-.step b, .step code { color: #ecebf0 }
-.demo {
-  position: relative; grid-area: 1 / 2 / 3; align-self: center; min-width: 0;
-  background: #1c1c21; border: 1px solid #ffffff26; box-shadow: 0 25px 60px #0004, inset 0 1px #ffffff0f;
-  border-radius: 22px; overflow: hidden;
+h1 em {
+  font: italic 1.15em/.98 'Instrument Serif', Georgia, serif;
+  letter-spacing: -.035em;
+  color: #e44b2a;
 }
-.browser { background: #25252b }
-.bar { position: relative; justify-content: center; height: 46px; color: #cccbd4; font: 12px ui-monospace, monospace }
-.lights { position: absolute; left: 20px; gap: 6px }
-.lights i { width: 9px; height: 9px; border-radius: 50%; background: #ffffff3d }
-.shop {
-  padding: 36px 7%; color: #202027; background: #faf8f4; gap: 5%;
-  flex-wrap: wrap; font-size: 19px; letter-spacing: -.5px;
+.intro p {
+  margin-top: 25px;
+  font-size: clamp(17px, 1.48vw, 20px);
+  max-width: 22em;
+  letter-spacing: -.022em;
+  color: #51514c;
+  text-wrap: pretty;
 }
-.art { position: relative; width: 37%; aspect-ratio: 1.37 }
-.art svg, .vinyl { position: absolute; height: 100%; box-shadow: 0 5px 9px #30262230; border-radius: 2px }
-.vinyl {
-  right: 0; aspect-ratio: 1; border-radius: 50%;
-  background: radial-gradient(circle, #15141a 2%, #fc875e 2% 25%, transparent 25%),
-    conic-gradient(from 25deg, transparent, #ffffff35 48deg, transparent 84deg 174deg, #ffffff2b 225deg, transparent 275deg),
-    repeating-radial-gradient(circle,#121116 0 1px,#26252b 1px 2px);
+#install {
+  display: grid;
+  width: min(100%, 366px);
+  grid-template-columns: 1fr auto;
+  align-self: start;
+  gap: 12px;
 }
-.album { flex: 1; line-height: 1.6 }
-.album small { display: block; color: #716e72; font-size: 14px; letter-spacing: 0 }
-.checkout-row { width: 100%; border-top: 1px solid #211d2121; padding-top: 26px; margin-top: 30px }
-.checkout-row b { color: #726f73; font-size: 15px; font-weight: 500; letter-spacing: 0 }
-.target { position: relative; margin-left: auto; margin-right: 10px }
-#checkout {
-  display: block; width: 97px; overflow: hidden; background: #242328; border-radius: 10px;
-  padding: 11px 26px; color: white; font-size: 16px; font-weight: 650; text-overflow: ellipsis;
-  outline: 2px dashed #ee6646; outline-offset: 4px;
+.download, .command {
+  grid-column: 1 / -1;
+  border: 1px solid var(--ink);
+  border-radius: 10px;
+  padding: 0 17px;
+  gap: 12px;
 }
-#checkout:focus-visible { outline: 3px solid #2859c9 }
-#checkout:hover { background: #454349 }
-.cursor, .pin { position: absolute; pointer-events: none; filter: drop-shadow(0 2px 3px #20151252) }
-.cursor { bottom: -12px; right: 1px }
-.pin {
-  top: -17px; right: -17px; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%;
-  background: #ff805b; border: 2px solid white; font-size: 15px; font-weight: 700;
+.download {
+  height: 55px;
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: -.02em;
+  background: var(--ink);
+  color: white;
 }
-.result { min-height: 160px; padding: 26px 6%; display: flex; flex-direction: column; justify-content: center; gap: 10px }
-.result h2 { font-size: clamp(18px, 1.8vw, 23px); letter-spacing: -.65px; line-height: 1.25 }
-.result p { color: #cccbd4; font-size: 15px }
-.prompt { flex-wrap: wrap; font-size: 14px }
-.prompt code { order: 1; width: 100%; color: var(--coral); font-size: 16px; text-wrap: balance }
-.prompt button { margin-left: auto; color: var(--muted); font-size: 13px }
-.prompt button:hover { color: white }
-.payload { flex-wrap: wrap; font-size: 13px }
-.payload code { padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: #ffffff08 }
-.payload button { color: var(--coral); gap: 4px; text-decoration: underline; text-underline-offset: 3px }
-dialog { width: min(590px, 94%); max-height: 85dvh; padding: 0 20px; color: inherit; background: #1c1c21; border: 1px solid var(--line); border-radius: 18px }
-dialog::backdrop { background: #09090dc9 }
-dialog form { display: flex; align-items: center; justify-content: space-between; padding: 18px 0; position: sticky; top: 0; background: inherit }
-dialog h2 { font-size: 19px }
-dialog button { color: var(--coral) }
-dialog img { width: 100%; border-radius: 10px }
-dialog pre { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; color: #dbdbe3 }
-footer { text-align: center; color: var(--muted); padding-bottom: 28px; font-size: 13px }
-.trust { border-block: 1px solid var(--line); margin-bottom: 24px; flex-wrap: wrap; font-size: 14px; color: #d8d7e0 }
-.trust svg { color: var(--coral); width: 17px; height: 17px }
-footer p { margin: 6px auto; text-wrap: pretty }
-@media (max-width: 940px) {
+.download:hover { text-decoration: none; background: #41413c }
+.download svg:last-child, .command svg:last-of-type { margin-left: auto }
+.command {
+  position: relative;
+  height: 48px;
+  font-size: 14px;
+  border-color: #bfbeb6;
+  background: #fffef9;
+}
+.command:hover { border-color: var(--ink) }
+.command span {
+  position: absolute;
+  right: 4px;
+  bottom: 90%;
+  font-size: 13px;
+  background: var(--ink);
+  color: white;
+  padding: 4px 9px;
+  border-radius: 6px;
+}
+.command:not(:hover,:focus-visible) .idle { opacity: 0 }
+#install details, .source { color: var(--muted); font-size: 13px; font-weight: 550; align-self: start }
+#install details { grid-column: 1 / -1; grid-row: 3 }
+#install summary { width: fit-content }
+#install ol { margin: 12px 0 0; padding-left: 1.35em }
+#install li + li { margin-top: 6px }
+.source { grid-row: 3; grid-column: 2 }
+
+@media (max-width: 1080px) {
+  #root { width: 92% }
   main { column-gap: 4% }
-  .command { padding: 0 10px; font-size: 13px }
-  .command > svg { display: none }
-  .shop { font-size: 17px }
-  .trust { justify-content: center; gap: 14px 28px }
 }
-@media (max-width: 800px) {
-  #root { max-width: 530px }
-  main { grid-template-columns: minmax(0, 1fr); padding: 32px 0; gap: 26px }
-  .demo { grid-area: auto }
-  .shop { padding-block: 25px }
-  #install { max-width: none }
-  .result { min-height: 144px; padding-block: 20px }
-  .trust { flex-direction: column }
+@media (max-width: 900px) {
+  #root { width: min(90%, 570px) }
   header { padding: 18px 0 }
+  header strong { font-size: 19px; gap: 6px }
+  header strong svg { width: 26px; height: 28px }
+  main { display: flex; flex-direction: column; padding: 38px 0; gap: 32px }
+  .intro, #install { align-self: center }
+  .intro { text-align: center }
+  .intro p { margin: 16px auto 0; font-size: 16px }
+  h1 { font-size: clamp(46px, 14vw, 76px) }
+  footer { justify-content: center }
 }
-@media (max-width: 410px) {
-  .step { padding-left: 0 }
-  .step::before { display: none }
-  .album small { font-size: 12px }
-  .shop { font-size: 15px }
-  .bar { font-size: 11px }
-  .lights { left: 12px; gap: 4px }
-  .lights i { width: 7px; height: 7px }
-  .checkout-row b { font-size: 13px }
-  .command { font-size: 12px }
-  .prompt { font-size: 12px }
-  .prompt code { font-size: 15px }
-  h1 { font-size: 12vw }
+@media (max-width: 420px) {
+  .command, .download { padding: 0 12px; gap: 8px }
+  .command { font-size: clamp(11px, 3.4vw, 14px) }
+  .download { font-size: clamp(14px, 4vw, 17px) }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important }
 }
