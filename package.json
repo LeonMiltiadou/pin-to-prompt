@@ -15,7 +15,7 @@
     "build:all": "npm run build && npm run build:mcp",
     "preview": "vite preview --port 4174",
     "test": "npm run test:e2e",
-    "test:e2e": "node scripts/run-e2e.mjs"
+    "test:e2e": "npm run build:all && node scripts/run-e2e.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

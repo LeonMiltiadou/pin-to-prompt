@@ -91,11 +91,13 @@ If needed, load `packages/extension/dist` in Chrome using step 1. Use `node pack
 <details>
 <summary>Development and verification</summary>
 
+Run `npm run dev` in a separate terminal for local development.
+
+For verification, `npm test` runs `npm run build:all` before starting its own preview server and Chromium. Run these commands from the repository root.
+
 ```sh
-npm run dev
 npx playwright install chromium
 npm test
-npm run package:extension
 npm pack --workspace=packages/mcp --dry-run
 ```
 

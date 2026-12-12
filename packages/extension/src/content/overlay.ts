@@ -81,7 +81,8 @@ class PinToPromptOverlay {
   private targetsEnabled = false;
   private targets: DispatchTarget[] = [];
   private targetsError: string | undefined;
-  private selectedTargetId: string | null = null;
+  // null means local inbox. An unreadable preference still requires a choice.
+  private selectedTargetId: string | null | undefined;
   private originTargetLoaded = false;
   private targetMenuOpen = false;
   private targetPickerEl: HTMLDivElement | null = null;
@@ -359,10 +360,10 @@ class PinToPromptOverlay {
     window.addEventListener('scroll', this.onViewportChange, true);
     window.addEventListener('resize', this.onViewportChange, true);
 
+    this.originTargetLoaded = false;
     this.updateDockState();
     this.renderPins();
     this.renderRedactions();
-    this.originTargetLoaded = false;
     void this.refreshBridgeHealth().then(() => {
       if (this.bridgeState === 'connected') {
         void this.refreshTargets();
@@ -929,7 +930,8 @@ class PinToPromptOverlay {
       this.sendBtn.style.width = '';
       this.sendBtn.removeAttribute('aria-label');
       const activeTarget = this.bridgeState === 'connected' && this.getSelectedTarget();
-      this.sendBtn.disabled = count === 0 && !this.needsPairing;
+      this.sendBtn.disabled = (count === 0 && !this.needsPairing) ||
+        (this.bridgeState === 'connected' && !this.originTargetLoaded);
       this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
       if (this.needsPairing) {
         this.sendBtn.textContent = this.bridgeState === 'unauthorized' ? 'Reconnect MCP' : 'Connect MCP';
@@ -1030,7 +1032,7 @@ class PinToPromptOverlay {
   }
 
   private renderTargetPicker(): void {
-    if (!this.targetsEnabled || this.bridgeState !== 'connected') {
+    if ((!this.targetsEnabled && this.selectedTargetId === null) || this.bridgeState !== 'connected') {
       this.removeTargetPicker();
       this.updateDockState();
       return;
@@ -1040,11 +1042,12 @@ class PinToPromptOverlay {
     if (!this.targetTriggerBtn || !this.targetLabelEl || !this.targetMenuEl) return;
 
     const activeTarget = this.getSelectedTarget();
-    this.targetLabelEl.textContent = activeTarget ? activeTarget.name : 'Local inbox';
+    const missing = this.selectedTargetId !== null && !activeTarget;
+    this.targetLabelEl.textContent = activeTarget?.name ?? (missing ? 'Choose target' : 'Local inbox');
     this.targetTriggerBtn.classList.toggle('is-targeted', Boolean(activeTarget));
     this.targetTriggerBtn.title = activeTarget
       ? `Target: ${activeTarget.name}`
-      : 'Target: Local inbox (auto-copy "Fix pins #id")';
+      : missing ? 'Your saved target is unavailable' : 'Target: Local inbox (auto-copy "Fix pins #id")';
 
     const focused = this.targetMenuEl.querySelector<HTMLElement>(':focus')?.dataset.targetId;
     const scrollTop = this.targetMenuEl.scrollTop;
@@ -1114,12 +1117,19 @@ class PinToPromptOverlay {
       return btn;
     };
 
+    if (missing) {
+      const notice = document.createElement('div');
+      notice.className = 'ptp-target-empty';
+      notice.textContent = 'Saved target unavailable. Choose a destination to continue.';
+      this.targetMenuEl.appendChild(notice);
+    }
+
     this.targetMenuEl.appendChild(
       createOption({
         id: null,
         title: 'Local inbox (copy #id)',
         subtitle: 'Auto-copy "Fix pins #id" for any chat',
-        selected: !activeTarget,
+        selected: this.selectedTargetId === null,
       }),
     );
 
@@ -1139,11 +1149,11 @@ class PinToPromptOverlay {
           }),
         );
       }
-    } else {
+    } else if (!missing) {
       const empty = document.createElement('div');
       empty.className = 'ptp-target-empty';
       empty.textContent = this.targetsError
-        ? `Targets unavailable (${this.targetsError}) - local inbox still works.`
+        ? 'Targets unavailable. You can still use the local inbox.'
         : 'No active targets reported - using local inbox.';
       this.targetMenuEl.appendChild(empty);
     }
@@ -1171,50 +1181,25 @@ class PinToPromptOverlay {
   }
 
   private async refreshTargets(): Promise<void> {
-    if (this.bridgeState !== 'connected') {
-      if (this.targetsEnabled) {
-        this.targetsEnabled = false;
-        this.targets = [];
-        this.removeTargetPicker();
-        this.updateDockState();
-      }
-      return;
+    if (this.bridgeState !== 'connected') return;
+    const [res, saved] = await Promise.all([
+      chrome.runtime.sendMessage({ type: 'GET_TARGETS' }).catch(() => undefined) as Promise<BridgeTargetsResult | undefined>,
+      this.originTargetLoaded ? undefined : chrome.runtime.sendMessage({
+        type: 'GET_ORIGIN_TARGET',
+        origin: window.location.origin,
+      }).catch(() => undefined),
+    ]);
+    if (!this.active || this.bridgeState !== 'connected') return;
+
+    // A missing destination isn't consent to change where a batch goes.
+    if (!this.originTargetLoaded) {
+      this.selectedTargetId = saved?.targetId;
+      this.originTargetLoaded = true;
     }
-
-    try {
-      const res = (await chrome.runtime.sendMessage({ type: 'GET_TARGETS' })) as BridgeTargetsResult | undefined;
-      if (!res?.ok || !res.enabled) {
-        this.targetsEnabled = false;
-        this.targets = [];
-        this.targetsError = undefined;
-        this.removeTargetPicker();
-        this.updateDockState();
-        return;
-      }
-
-      this.targetsEnabled = true;
-      this.targets = Array.isArray(res.targets) ? res.targets : [];
-      this.targetsError = res.error;
-
-      if (!this.originTargetLoaded) {
-        this.originTargetLoaded = true;
-        try {
-          const saved = (await chrome.runtime.sendMessage({
-            type: 'GET_ORIGIN_TARGET',
-            origin: window.location.origin,
-          })) as { targetId?: string | null } | undefined;
-          if (saved?.targetId) {
-            this.selectedTargetId = saved.targetId;
-          }
-        } catch {
-          // ignore storage lookup errors
-        }
-      }
-
-      this.renderTargetPicker();
-    } catch {
-      // Keep Pin Mode functional even if target lookup fails
-    }
+    this.targetsEnabled = Boolean(res?.ok && res.enabled);
+    this.targetsError = res?.error;
+    this.targets = this.targetsEnabled && !this.targetsError && Array.isArray(res?.targets) ? res.targets : [];
+    this.renderTargetPicker();
   }
 
   private async copyTextToClipboard(text: string): Promise<boolean> {
@@ -1246,6 +1231,11 @@ class PinToPromptOverlay {
       this.bridgeState = res?.status ?? 'offline';
     } catch {
       this.bridgeState = 'offline';
+    }
+    if (this.bridgeState !== 'connected') {
+      this.targetsEnabled = false;
+      this.targets = [];
+      this.originTargetLoaded = false;
     }
     this.updateDockState();
     return this.bridgeState;
@@ -1310,6 +1300,11 @@ class PinToPromptOverlay {
       }
     }
     const selectedTarget = this.getSelectedTarget();
+    if (this.selectedTargetId !== null && !selectedTarget) {
+      this.setTargetMenuOpen(true);
+      this.targetTriggerBtn?.focus();
+      return;
+    }
 
     const sentPins = [...this.pins];
     this.isSending = true;

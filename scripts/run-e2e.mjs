@@ -1,23 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const mcpCliPath = path.join(rootDir, 'packages', 'mcp', 'dist', 'cli.js');
-const extManifestPath = path.join(rootDir, 'packages', 'extension', 'dist', 'manifest.json');
-
-if (!fs.existsSync(path.join(rootDir, 'dist', 'index.html')) || !fs.existsSync(mcpCliPath) || !fs.existsSync(extManifestPath)) {
-  process.stdout.write('Building site, MCP and extension before running E2E suite...\n');
-  const buildRes = spawnSync('npm', ['run', 'build:all'], {
-    cwd: rootDir,
-    stdio: 'inherit',
-  });
-  if (buildRes.status !== 0) {
-    process.exit(buildRes.status ?? 1);
-  }
-}
-
 const playwrightCli = path.join(rootDir, 'node_modules', '@playwright', 'test', 'cli.js');
 
 const extraArgs = process.argv.slice(2);

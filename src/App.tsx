@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, Check, Chrome, Copy, Github, Image, LockKeyhole, MousePointer2, RotateCcw, ScanLine, ShieldCheck, Terminal } from 'lucide-react';
 
 import extensionZip from '../packages/extension/pin-to-prompt-extension.zip?url';
@@ -10,6 +10,9 @@ const command = 'npx -y pin-to-prompt-mcp init';
 
 function Setup() {
   const [result, setResult] = useState('Copy');
+  const resetTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(resetTimer.current), []);
+
   async function copy() {
     try {
       await navigator.clipboard.writeText(command);
@@ -19,7 +22,8 @@ function Setup() {
       selection?.selectAllChildren(document.getElementById('command')!);
       setResult('Copy manually');
     }
-    window.setTimeout(() => setResult('Copy'), 2500);
+    window.clearTimeout(resetTimer.current);
+    resetTimer.current = window.setTimeout(() => setResult('Copy'), 2500);
   }
   return <section id="install" aria-label="Two-step setup">
     <div className="step">
@@ -47,6 +51,11 @@ CheckoutButton.displayName = 'CheckoutButton';
 function Demo() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [pinned, setPinned] = useState(false);
+  function reset() {
+    setPinned(false);
+    document.getElementById('checkout')?.focus();
+  }
+
   return <section className="demo" aria-label="Interactive demo">
     <div className="browser">
       <div className="bar">
@@ -88,7 +97,7 @@ function Demo() {
     </div>
     <div className="result" aria-live="polite">
       {pinned ? <>
-        <div className="prompt"><span>You paste</span><code>Fix pins #1</code><button onClick={() => setPinned(false)}><RotateCcw size={14}/> Reset</button></div>
+        <div className="prompt"><span>You paste</span><code>Fix pins #1</code><button onClick={reset}><RotateCcw size={14}/> Reset</button></div>
         <p>“Make the full Checkout label visible.”</p>
         <div className="payload">
           <code>#checkout</code><code>&lt;CheckoutButton /&gt;</code>

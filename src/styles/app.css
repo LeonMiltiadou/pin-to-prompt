@@ -81,6 +81,7 @@ em { color: var(--coral); font-style: normal }
   padding: 11px 26px; color: white; font-size: 16px; font-weight: 650; text-overflow: ellipsis;
   outline: 2px dashed #ee6646; outline-offset: 4px;
 }
+#checkout:focus-visible { outline: 3px solid #2859c9 }
 #checkout:hover { background: #454349 }
 .cursor, .pin { position: absolute; pointer-events: none; filter: drop-shadow(0 2px 3px #20151252) }
 .cursor { bottom: -12px; right: 1px }
