@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { join } from 'node:path';
-import { chromium, expect, test } from '@playwright/test';
+import { chromium, expect, test, type Page } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { preview } from 'vite';
@@ -21,7 +21,7 @@ test('try the built site, install its ZIP after init and retry the same pairing 
   let daemon: Awaited<ReturnType<typeof startBuiltDaemon>> | undefined;
   let init: ReturnType<typeof spawn> | undefined;
   const context = await chromium.launchPersistentContext(join(temp, 'profile'), {
-    headless: false, viewport: { width: 1366, height: 900 },
+    headless: false, viewport: { width: 1440, height: 900 },
     ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'],
   });
   try {
@@ -32,46 +32,7 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
     await page.goto(url);
     page.setDefaultTimeout(7500);
-    await expect(page.getByRole('heading', { level: 1 })).toContainText('Pin the bug');
-    await page.screenshot({ path: test.info().outputPath('landing.png') });
-    await page.getByRole('button', { name: 'Checkout' }).click();
-    await expect(page.getByText('Check pin-to-prompt batch #1 (get_pins) and fix the pins.')).toBeVisible();
-    await expect(page.locator('.pin')).toHaveText('1');
-    await expect(page.locator('.payload')).toContainText('#checkout');
-    await expect(page.locator('.payload')).toContainText('CheckoutButton');
-    await page.mouse.move(0, 0);
-    await page.locator('.demo').screenshot({ path: test.info().outputPath('demo.png') });
-    await page.screenshot({ path: test.info().outputPath('pinned.png'), clip: { x: 66, y: 0, width: 1220, height: Math.ceil(await page.locator('.trust').evaluate(el => el.getBoundingClientRect().bottom)) + 8 } });
-    await page.getByRole('button', { name: 'Agent view' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText('**Component:** `CheckoutButton`');
-    await expect.poll(() => dialog.locator('img').evaluate(img => img.naturalWidth)).toBe(540);
-    await dialog.screenshot({ path: test.info().outputPath('agent-view.png') });
-    await page.keyboard.press('Escape');
-    await expect(dialog).toBeHidden();
-    const copy = page.getByRole('button', { name: 'Copy setup command' });
-    await page.clock.install();
-    await copy.click();
-    await expect(page.getByText('Copied', { exact: true })).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('npx -y pin-to-prompt-mcp init');
-    await page.clock.fastForward(1800);
-    await copy.click();
-    await page.clock.fastForward(1000);
-    await expect(copy).toHaveText(/Copied/);
-    await page.clock.fastForward(1800);
-    await expect(copy).toHaveText(/Copy$/);
-    await page.setViewportSize({ width: 375, height: 812 });
-    await page.screenshot({ path: test.info().outputPath('mobile.png'), fullPage: true });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
-    await page.getByRole('button', { name: 'Reset' }).press('Enter');
-    await expect(page.locator('.pin')).toHaveCount(0);
-    const checkout = page.getByRole('button', { name: 'Checkout' });
-    await expect(checkout).toBeFocused();
-    await expect(checkout).toHaveCSS('outline-style', 'solid');
-    await page.locator('.demo').screenshot({ path: test.info().outputPath('keyboard.png') });
-    await page.keyboard.press('Enter');
-    await expect(page.locator('.pin')).toHaveText('1');
-    await page.getByRole('button', { name: 'Reset' }).click();
+    await tryDemo(page);
     const download = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Get the Chrome extension' }).click();
     const zip = join(temp, 'download.zip');
@@ -116,13 +77,8 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     const popup = await context.newPage();
     await popup.goto('chrome-extension://' + id + '/popup.html');
     await page.bringToFront();
-    await page.setViewportSize({ width: 540, height: 330 });
-    await page.addStyleTag({ content: `
-      html { overflow: hidden }
-      .shop { position: fixed; inset: 0; z-index: 1 }
-      .cursor { display: none }
-      #checkout { outline: none }
-    ` });
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' }));
     const fallback = page.getByRole('button', { name: 'Copy instead' });
     await expect(fallback).toBeVisible();
@@ -135,7 +91,7 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     const input = page.getByRole('textbox', { name: 'Pin note' });
     await input.fill('Make the full Checkout label visible.');
     await input.press('Enter');
-    await page.getByRole('button', { name: 'Send to Agent' }).click();
+    await page.locator('.ptp-send-btn').click();
     await expect(page.locator('.ptp-toast')).toContainText('Open or reload');
     await fallback.click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('#checkout');
@@ -145,7 +101,7 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     await page.getByRole('button', { name: 'Copy', exact: true }).click();
     await expect(page.locator('.ptp-toast')).toBeVisible();
     const toast = (await page.locator('.ptp-toast').boundingBox())!;
-    await page.getByRole('button', { name: 'Send to Agent' }).click();
+    await page.locator('.ptp-send-btn').click();
     await expect(page.locator('.ptp-toast')).toContainText('Check pin-to-prompt batch #1 (get_pins) and fix the pins.');
     const status = await runBuiltCli(['status'], env);
     expect(status.stdout).toContain('Open batches: 1');
@@ -189,3 +145,132 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     removeDirSafe(temp);
   }
 });
+
+async function tryDemo(page: Page) {
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Pin the bug');
+  await page.evaluate(async () => { await document.fonts.ready; });
+  const demo = page.getByRole('region', { name: 'Interactive demo' });
+  const checkout = demo.locator('#checkout');
+  const price = demo.locator('#price');
+  const badge = demo.locator('#edition');
+  const note = demo.getByRole('textbox', { name: 'Pin note' });
+  const reset = demo.getByRole('button', { name: 'Reset' });
+  const redact = demo.getByRole('button', { name: 'Redact' });
+  const send = demo.getByRole('button', { name: 'Send to Agent' });
+  const clipped = () => checkout.evaluate(el => el.scrollWidth > el.clientWidth);
+  const overlap = () => badge.evaluate(el =>
+    el.getBoundingClientRect().bottom > document.querySelector('.info strong')!.getBoundingClientRect().top);
+  const fits = async () => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await demo.locator('button:visible, input:visible, .pin, .pill, pre:visible').evaluateAll(elements =>
+      elements.every(el => {
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
+      }))).toBe(true);
+  };
+  const screenshot = async (name: string) => {
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: test.info().outputPath(name + '.png'), animations: 'disabled', fullPage: true });
+  };
+  const prompt = 'Check pin-to-prompt batch #1 (get_pins) and fix the pins.';
+  await fits();
+  await screenshot('landing');
+  expect(await clipped()).toBe(true);
+  expect(await overlap()).toBe(true);
+  await expect(send).toBeDisabled();
+  await checkout.hover();
+  await expect(demo.locator('.pill')).toHaveText(/<CheckoutButton \/> \d+ × \d+/);
+  await checkout.click();
+  await expect(demo.locator('.cue')).toBeHidden();
+  await note.press('Escape');
+  await expect(demo.locator('.pin')).toHaveCount(0);
+  await price.hover();
+  await expect(demo.locator('.pill')).toContainText('<Price />');
+  await price.click();
+  await note.fill('Darken this price.');
+  await note.press('Enter');
+  await checkout.click();
+  await note.press('Enter');
+  await expect(demo.locator('.price .pin')).toHaveText('1');
+  await expect(demo.locator('.checkout .pin')).toHaveText('2');
+  await redact.click();
+  await expect(demo.getByRole('img', { name: 'Redacted' })).toBeVisible();
+  await expect(demo).not.toContainText('demo_8x4f2k93');
+  await badge.click();
+  await expect(note).toBeFocused();
+  await fits();
+  await screenshot('editing');
+  await demo.getByRole('button', { name: 'Save pin' }).click();
+  await expect(demo.locator('.edition .pin')).toHaveText('3');
+  await send.click();
+  await expect(demo.getByText(prompt)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(prompt);
+  await demo.getByText('MCP payload').click();
+  const payload = demo.locator('pre');
+  await expect(payload).toBeVisible();
+  expect(JSON.parse((await payload.textContent())!)).toMatchObject({
+    redacted: true,
+    pins: [
+      { number: 1, note: 'Darken this price.', element: { selector: '#price', componentName: 'Price',
+        computedStyles: { color: 'rgb(207, 207, 207)' } } },
+      { number: 2, element: { selector: '#checkout', componentName: 'CheckoutButton',
+        outerHtml: '<button id="checkout">Checkout</button>' } },
+      { number: 3, element: { selector: '#edition', componentName: 'EditionBadge' } },
+    ],
+  });
+  await fits();
+  await screenshot('payload');
+  await demo.getByText('MCP payload').click();
+  await expect(demo.locator('.pin[aria-label="Resolved"]')).toHaveCount(3);
+  await expect(demo.locator('.pin').first()).toHaveCSS('background-color', 'rgb(21, 112, 78)');
+  await expect(price).toHaveCSS('color', 'rgb(34, 34, 31)');
+  await expect.poll(clipped).toBe(false);
+  await expect.poll(overlap).toBe(false);
+  await screenshot('resolved');
+  await reset.press('Enter');
+  await expect(checkout).toBeFocused();
+  await expect(checkout).toHaveCSS('outline-style', 'solid');
+  await expect(demo.locator('.pin')).toHaveCount(0);
+  await expect(demo.getByText(prompt)).toBeHidden();
+  await expect(redact).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(clipped).toBe(true);
+  await expect.poll(overlap).toBe(true);
+  await checkout.blur();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fits();
+  await screenshot('mobile');
+  await badge.click();
+  await fits();
+  await note.press('Escape');
+  await price.click();
+  await fits();
+  await note.press('Escape');
+  await checkout.press('Enter');
+  await fits();
+  await screenshot('mobile-note');
+  await note.press('Enter');
+  await redact.click();
+  await redact.click();
+  await expect(demo).toContainText('demo_8x4f2k93');
+  await send.click();
+  await expect(demo.locator('.pin[aria-label="Resolved"]')).toHaveCount(1);
+  await expect.poll(clipped).toBe(false);
+  expect(await overlap()).toBe(true);
+  await expect(price).toHaveCSS('color', 'rgb(207, 207, 207)');
+  await demo.getByText('MCP payload').click();
+  await fits();
+  expect(JSON.parse((await payload.textContent())!).redacted).toBe(false);
+  await reset.click();
+  await expect(demo.locator('.pin')).toHaveCount(0);
+  const copy = page.getByRole('button', { name: 'Copy setup command' });
+  await page.clock.install();
+  await copy.click();
+  await expect(page.getByText('Copied', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('npx -y pin-to-prompt-mcp init');
+  await page.clock.fastForward(1800);
+  await copy.click();
+  await page.clock.fastForward(1000);
+  await expect(copy).toHaveText(/Copied/);
+  await page.clock.fastForward(1800);
+  await expect(copy).toHaveText(/Copy$/);
+}
