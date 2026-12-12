@@ -180,7 +180,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(dryRun.stdout.toLowerCase()).toContain('dry run');
     expect(fs.readFileSync(codexPath, 'utf8')).not.toContain('pin-to-prompt');
 
-    const skills = ['.claude', '.codex', '.gemini/config', '.cursor', '.pi/agent']
+    const skills = ['.claude', '.codex', '.gemini', '.gemini/config', '.cursor', '.pi/agent']
       .map(root => path.join(home, root, 'skills', 'pin-to-prompt', 'SKILL.md'));
     expect(dryRun.stdout).toContain('Skill: would install');
     expect(dryRun.stdout).toContain(skills[1]);
@@ -192,6 +192,13 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     const skipped = await runBuiltCli(['init', '--no-pair', '--no-skill'], cliEnv);
     expect(skipped.code).toBe(0);
     expect(skills.some(file => fs.existsSync(file))).toBe(false);
+
+    const gemini = await runBuiltCli(['init', '--only', 'gemini', '--no-pair'], cliEnv);
+    expect(gemini.code).toBe(0);
+    expect(gemini.stdout).toContain(skills[2]);
+    // --only gemini also configures Antigravity when detected.
+    expect(gemini.stdout).toContain(skills[3]);
+    expect(fs.existsSync(skills[1])).toBe(false);
 
     // 2. Start a real daemon on an ephemeral port and run `init --no-open --port <port>`
     daemon = await startBuiltDaemon({ port, storeDir, homeDir: home });

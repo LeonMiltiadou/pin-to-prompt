@@ -565,7 +565,7 @@ function agentTargets(options: ConfigureAgentsOptions): AgentTarget[] {
 const skillRoots: Partial<Record<AgentId, string>> = {
   'claude-code': '.claude',
   codex: '.codex',
-  gemini: '.gemini/config',
+  gemini: '.gemini',
   antigravity: '.gemini/config',
   cursor: '.cursor',
   pi: '.pi/agent',
@@ -618,7 +618,6 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
   const dryRun = Boolean(options.dryRun);
   const onlySet = options.only?.length ? new Set(parseOnlyAgents(options.only)) : null;
   const results: AgentConfigResult[] = [];
-  const skills = new Set<string>();
 
   for (const target of targets) {
     if (onlySet) {
@@ -648,11 +647,7 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
       }
 
       const file = !options.noSkill && skillPath(target.agent, options.homeDir);
-      let skill: string | undefined;
-      if (file && !skills.has(file)) {
-        skill = `Skill: ${installSkill(file, dryRun)}  ${file}`;
-        skills.add(file);
-      }
+      const skill = file ? `Skill: ${installSkill(file, dryRun)}  ${file}` : undefined;
       results.push({
         agent: target.agent,
         label: target.label,
