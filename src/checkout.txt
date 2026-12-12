@@ -1,0 +1,19 @@
+Found 1 pin in Batch #1.
+
+## Batch #1 - Cart (http://localhost:3000/cart)
+Viewport: 540x330 @ 1x DPR
+
+### Pin #1 (pin_checkout)
+- **Note:** Make the full Checkout label visible.
+- **Selector:** `#checkout`
+- **Component:** `CheckoutButton`
+- **Element:** `<button#checkout>`
+- **Bounding box:** x=395, y=250, w=97, h=46
+- **Text:** "Checkout"
+- **Computed styles:** display: block; width: 97px; height: 46px; fontSize: 16px; fontWeight: 650; fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; lineHeight: 24px; color: rgb(255, 255, 255); backgroundColor: rgb(69, 67, 73); padding: 11px 26px; margin: 0px; borderRadius: 10px
+- **HTML snippet:**
+```html
+<button id="checkout">Checkout</button>
+```
+
+When you finish fixing pins, call `resolve_pins({ batchId: "#1", resolution: "..." })` (or pass specific `pinIds`) so the browser extension marks them resolved without touching other projects' batches.

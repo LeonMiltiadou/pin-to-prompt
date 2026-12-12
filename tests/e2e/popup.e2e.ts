@@ -50,7 +50,7 @@ async function inspectPopup(cdp: CDPSession, extensionId: string) {
       await evaluate('Promise.all(document.getAnimations().map(a => a.finished)).then(() => true)');
       const [width, height] = await evaluate('[innerWidth, innerHeight]');
       const { data } = await send('Page.captureScreenshot', {
-        format: 'png', clip: { x: 0, y: 0, width, height, scale: 2 },
+        format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 },
       });
       writeFileSync(test.info().outputPath(name + '.png'), Buffer.from(data, 'base64'));
     },
@@ -113,15 +113,27 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
     const popup = await inspectPopup(cdp, extensionId);
     await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
     await popup.evaluate('document.querySelector("#toggle-btn").click()');
-    await expect(page.getByRole('button', { name: 'Send to Agent' })).toBeDisabled();
+    const hint = page.getByText('Click any element to pin · Esc to exit');
+    await expect(hint).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy Prompt' })).toBeDisabled();
+    await page.locator('.ptp-dock').screenshot({ path: test.info().outputPath('first-pin.png') });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.ptp-dock')).toBeHidden();
+    await serviceWorker.evaluate(() => chrome.action.openPopup());
+    const reopened = await inspectPopup(cdp, extensionId);
+    await expect.poll(() => reopened.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
+    await reopened.evaluate('document.querySelector("#toggle-btn").click()');
+    await page.getByRole('button', { name: 'Connect MCP' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('npx -y pin-to-prompt-mcp init');
     await expect(page.locator('.ptp-target-picker')).toHaveCount(0);
     for (const [selector, note] of [['#upgrade-btn', 'Align the button'], ['#dark-webhook-btn', 'Increase the contrast']]) {
       await page.locator(selector).click();
+      await expect(hint).toBeHidden();
       const input = page.getByRole('textbox', { name: 'Pin note' });
       await input.fill(note);
       await input.press('Enter');
     }
-    await page.locator('.ptp-copy-btn').click();
+    await page.getByRole('button', { name: 'Copy Prompt' }).click();
     await expect(page.locator('.ptp-toast')).toHaveText('Copied prompt');
     const prompt = await page.evaluate(() => navigator.clipboard.readText());
     for (const text of [app.url, 'Viewport:', 'Align the button', 'Increase the contrast', '#upgrade-btn', '#dark-webhook-btn']) {
@@ -132,6 +144,24 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
   } finally {
     await browser.close();
     await app.close();
+    removeDirSafe(temp);
+  }
+});
+
+test('Chrome toolbar explains why a blank tab cannot be pinned', async () => {
+  const temp = makeTempDir('ptp-restricted-');
+  const browser = await launchChromiumWithExtension(temp);
+  try {
+    const page = await browser.context.newPage();
+    await page.goto('about:blank');
+    const cdp = await browser.context.newCDPSession(page);
+    await browser.serviceWorker.evaluate(() => chrome.action.openPopup());
+    const popup = await inspectPopup(cdp, browser.extensionId);
+    await expect.poll(() => popup.evaluate('document.querySelector("#page-hint").textContent')).toContain('localhost');
+    expect(await popup.evaluate('document.querySelector("#toggle-btn").hidden')).toBe(true);
+    await popup.fits('restricted');
+  } finally {
+    await browser.close();
     removeDirSafe(temp);
   }
 });

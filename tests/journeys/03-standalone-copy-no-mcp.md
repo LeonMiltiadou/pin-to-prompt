@@ -14,11 +14,11 @@ You are a curious visitor who loaded the Chrome extension first without installi
    - With an HTTP page active, open the Chrome toolbar popup and confirm **Start Pin Mode** is still immediately clickable even while the badge shows **Not paired** (no hard gate forcing MCP setup first).
 2. **Drop 2 pins on the page:**
    - Open the sample web page and start Pin Mode.
-   - Confirm the floating dock shows **Send to Agent** disabled (with a helpful tooltip explaining MCP is not paired/running) while **Copy** enables as soon as a pin is saved.
+   - Confirm the dock says **Click any element to pin · Esc to exit**. Press Esc, start again and confirm **Copy Prompt** is primary alongside **Connect MCP**. The hint should disappear on the first click.
    - Drop 2 pins with short, realistic notes.
-   - Confirm there are no bloated format tabs, dropdown menus, or cluttered chrome in the floating dock — just a single clean **Copy** action.
+   - Confirm there are no bloated format tabs, dropdown menus, or cluttered chrome in the floating dock — just a single clean **Copy Prompt** action.
 3. **Click 1-click Copy:**
-   - Click **Copy** in the floating dock.
+   - Click **Copy Prompt** in the floating dock.
    - Verify the **Copied prompt** toast appears and the buttons stay in place.
 4. **Inspect the copied clipboard text:**
    - Read the exact clipboard text.
@@ -30,5 +30,5 @@ You are a curious visitor who loaded the Chrome extension first without installi
 
 ## Visual & UX Inspection Checklist
 - Take a screenshot of the floating dock while unpaired with 2 pins dropped.
-- Is it immediately obvious that **Copy** works standalone without MCP?
+- Is it immediately obvious that **Copy Prompt** works standalone without MCP?
 - Is the copied Markdown concise enough that a human developer would actually paste it into an AI chat?

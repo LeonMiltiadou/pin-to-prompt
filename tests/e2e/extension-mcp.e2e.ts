@@ -364,6 +364,18 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await noteInput.press('Enter');
 
     const copyBtn = appPage.locator('#pin-to-prompt-root .ptp-copy-btn');
+    await daemon.stop();
+    await expect(sendBtn).toBeEnabled();
+    await sendBtn.click();
+    const recovery = appPage.locator('.ptp-toast');
+    await expect(recovery).toContainText('Open or reload your coding agent');
+    await expect(copyBtn).toHaveText('Copy instead');
+    await expect(appPage.locator('.ptp-count')).toHaveText('1 pin');
+    const rect = (await recovery.boundingBox())!;
+    await appPage.screenshot({
+      path: test.info().outputPath('offline.png'), animations: 'disabled',
+      clip: { x: 220, y: rect.y - 20, width: 660, height: 620 - rect.y },
+    });
     await expect(copyBtn).toBeEnabled();
     await copyBtn.click();
     await expect(appPage.locator('.ptp-toast')).toHaveText('Copied prompt');
@@ -390,6 +402,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       await expect(appPage.locator('.ptp-pin')).toHaveCount(0);
     }
 
+    daemon = await startBuiltDaemon({ port, storeDir, homeDir });
     // 16. Verify manual Bridge URL + Save & Test in popup rejects wrong token and reconnects with valid token
     await popupPage.bringToFront();
     await popupPage.reload({ waitUntil: 'domcontentloaded' });

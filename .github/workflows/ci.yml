@@ -15,6 +15,21 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build:all
       - run: npx playwright install --with-deps chromium
       - run: xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e
+
+  first-run:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run test:e2e -- first-run cli-and-stdio

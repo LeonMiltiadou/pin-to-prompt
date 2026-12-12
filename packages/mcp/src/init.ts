@@ -450,20 +450,13 @@ interface AgentTarget {
   format: 'json' | 'json-claude' | 'toml';
 }
 
-export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConfigResult[] {
-  const homeDir = options.homeDir ?? os.homedir();
-  const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
-  const dryRun = Boolean(options.dryRun);
-  const commandExists = options.commandExists ?? defaultCommandExists;
-  const onlySet = options.only && options.only.length > 0 ? new Set(parseOnlyAgents(options.only)) : null;
-
+function serverEntry(options: ConfigureAgentsOptions): ServerEntrySpec {
   const portArgs =
     typeof options.port === 'number' && options.port !== DEFAULT_PORT
       ? ['--port', String(options.port)]
       : [];
 
-  const spec: ServerEntrySpec = options.local
+  return options.local
     ? {
         command: 'node',
         args: [path.resolve(options.cliPath || path.join(import.meta.dirname, 'cli.js')), ...portArgs],
@@ -472,6 +465,13 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
         command: 'npx',
         args: ['-y', 'pin-to-prompt-mcp', ...portArgs],
       };
+}
+
+function agentTargets(options: ConfigureAgentsOptions): AgentTarget[] {
+  const homeDir = options.homeDir ?? os.homedir();
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const commandExists = options.commandExists ?? defaultCommandExists;
 
   const claudeCodePath = path.join(homeDir, '.claude.json');
   const codexPath = path.join(homeDir, '.codex', 'config.toml');
@@ -485,7 +485,7 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
   const antigravityDetected =
     fs.existsSync(antigravityPath) || fs.existsSync(path.dirname(antigravityPath));
 
-  const targets: AgentTarget[] = [
+  return [
     {
       agent: 'claude-code',
       label: 'Claude Code',
@@ -558,7 +558,26 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
       format: 'json',
     },
   ];
+}
 
+// Inspect registrations independent of the launcher, port or remote transport.
+export function configuredAgents(): string[] {
+  return agentTargets({ commandExists: () => false }).filter(({ configPath, format }) => {
+    try {
+      const raw = fs.readFileSync(configPath, 'utf8');
+      if (format === 'toml') return raw.split(/\r?\n/).some(line => CODEX_SECTION_HEADER_RE.test(line));
+      return isPlainObject(JSON.parse(raw)?.mcpServers?.['pin-to-prompt']);
+    } catch {
+      return false;
+    }
+  }).map(target => target.label);
+}
+
+export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConfigResult[] {
+  const targets = agentTargets(options);
+  const spec = serverEntry(options);
+  const dryRun = Boolean(options.dryRun);
+  const onlySet = options.only?.length ? new Set(parseOnlyAgents(options.only)) : null;
   const results: AgentConfigResult[] = [];
 
   for (const target of targets) {
@@ -610,29 +629,22 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
 
 export function formatInitSummary(
   results: AgentConfigResult[],
-  options: { dryRun?: boolean; local?: boolean; port?: number },
+  options: ConfigureAgentsOptions,
 ): string {
   const lines: string[] = [];
-  const portSuffix =
-    typeof options.port === 'number' && options.port !== DEFAULT_PORT ? ` --port ${options.port}` : '';
-  lines.push(options.dryRun ? 'Pin-to-Prompt MCP Init (dry run)' : 'Pin-to-Prompt MCP Init');
-  lines.push('================================');
-  lines.push(
-    options.local
-      ? `Server command: local node binary (--local${portSuffix})`
-      : `Server command: npx -y pin-to-prompt-mcp${portSuffix}`,
-  );
-  lines.push('');
+  const spec = serverEntry(options);
+  lines.push(options.dryRun ? 'Pin-to-Prompt (dry run)' : 'Pin-to-Prompt');
+  lines.push(`Server command: ${[spec.command, ...spec.args].join(' ')}`, '');
 
   const configured = results.filter(
     (r) => r.status === 'configured' || r.status === 'already-configured' || r.status === 'would-configure',
   );
   const errors = results.filter((r) => r.status === 'error');
-  const notDetected = results.filter((r) => r.status === 'not-detected');
 
   if (configured.length === 0 && errors.length === 0) {
     lines.push('No supported coding agents were auto-detected on this machine.');
-    lines.push(`Pass --only <agent> to create a config explicitly (${ALL_AGENT_IDS.join(', ')}).`);
+    lines.push('Add this server to your agent’s MCP configuration, then restart the agent:');
+    lines.push(JSON.stringify({ mcpServers: { 'pin-to-prompt': spec } }, null, 2));
   } else {
     for (const item of configured) {
       const badge =
@@ -641,16 +653,17 @@ export function formatInitSummary(
           : item.status === 'would-configure'
             ? '[would configure]'
             : '[up to date]';
-      lines.push(`  ${badge.padEnd(18)} ${item.label.padEnd(15)} ${item.configPath}`);
+      lines.push(`  ${badge.padEnd(18)} ${item.label}${options.dryRun ? '  ' + item.configPath : ''}`);
     }
     for (const item of errors) {
       lines.push(`  ${'[error]'.padEnd(18)} ${item.label.padEnd(15)} ${item.configPath} (${item.error})`);
     }
   }
 
-  if (notDetected.length > 0) {
-    lines.push('');
-    lines.push(`Not detected: ${notDetected.map((r) => r.label).join(', ')}`);
+  if (configured.length && !options.dryRun) {
+    const first = configured.find(item => item.agent === 'cursor') ?? configured[0];
+    const shortcut = process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P';
+    lines.push(`\nAfter pairing, open or reload ${first.label}, then press ${shortcut} on a web page in Chrome.`);
   }
 
   lines.push('');

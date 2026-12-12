@@ -51,7 +51,7 @@ function renderHealth(health: BridgeHealthResult): void {
     connected: 'Bridge connected.',
     unauthorized: 'Check the pairing token.',
     unconfigured: tokenInput.value ? 'Paste your pairing token.' : '',
-    offline: 'Check the URL and start the bridge.',
+    offline: 'Open or reload your coding agent.',
   }[health.status];
 }
 
@@ -68,10 +68,12 @@ async function init(): Promise<void> {
   ]);
   serverUrlInput.value = settings?.serverUrl || DEFAULT_BRIDGE_URL;
   tokenInput.value = settings?.token || '';
+  if (navigator.platform.includes('Mac')) toggleBtn.querySelector('kbd')!.textContent = 'Option+Shift+P';
   toggleBtn.disabled = !tabState?.supported;
   if (!tabState?.supported) {
-    toggleLabel.textContent = 'Open a web page to pin';
-    pageHint.textContent = 'Pin Mode works on HTTP and HTTPS pages.';
+    toggleBtn.hidden = true;
+    pageHint.setAttribute('role', 'status');
+    pageHint.textContent = 'Open a regular web page or localhost tab to start pinning.';
   } else if (tabState.active) {
     toggleBtn.classList.add('is-active');
     toggleLabel.textContent = 'Exit Pin Mode';

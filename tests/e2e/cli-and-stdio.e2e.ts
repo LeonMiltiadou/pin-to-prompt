@@ -159,6 +159,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
       HOME: home,
       USERPROFILE: home,
       XDG_CONFIG_HOME: xdgConfigHome,
+      APPDATA: xdgConfigHome,
       PIN_TO_PROMPT_DIR: storeDir,
     };
 
@@ -176,6 +177,13 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(firstInit.code).toBe(0);
     expect(firstInit.stdout).toContain(`Server command: npx -y pin-to-prompt-mcp --port ${port}`);
     expect(firstInit.stdout).toContain('Reusing running bridge');
+    expect(firstInit.stdout).toContain('open or reload Cursor');
+    const status = await runBuiltCli(['status', '--port', String(port)], cliEnv);
+    expect(status.code).toBe(0);
+    expect(status.stdout.includes(daemon.token)).toBe(false);
+    expect(status.stdout).toContain('Bridge: running');
+    expect(status.stdout).toContain('Pairing token initialized: yes');
+    expect(status.stdout).toContain('Configured agents: Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor, Windsurf, Claude Desktop, Pi');
     const pairMatch = new RegExp(`http://127\\.0\\.0\\.1:${port}/pair#([a-f0-9]{32})`).exec(firstInit.stdout);
     expect(pairMatch).toBeTruthy();
 
@@ -207,7 +215,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(codexToml).toContain('[mcp_servers.existing_tool]');
     expect(codexToml).toContain('[mcp_servers.pin-to-prompt]');
     expect(codexToml).toContain(`args = ["-y", "pin-to-prompt-mcp", "--port", "${port}"]`);
-    expect(fs.statSync(codexPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(fs.statSync(codexPath).mode & 0o777).toBe(0o600);
 
     const geminiJson = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
     expect(geminiJson.selectedAuthType).toBe('oauth');
@@ -221,7 +229,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     const cursorJson = JSON.parse(fs.readFileSync(cursorPath, 'utf8'));
     expect(cursorJson.mcpServers.cursorTool).toBeTruthy();
     expect(cursorJson.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: expectedArgs });
-    expect(fs.statSync(cursorPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(fs.statSync(cursorPath).mode & 0o777).toBe(0o600);
 
     const windsurfJson = JSON.parse(
       fs.readFileSync(path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), 'utf8'),
@@ -302,7 +310,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
       // Verify config.json was created with strict 0600 permissions
       const configPath = path.join(storeDir, 'config.json');
       expect(fs.existsSync(configPath)).toBe(true);
-      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+      if (process.platform !== 'win32') expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
       const token = (JSON.parse(fs.readFileSync(configPath, 'utf8')) as { token: string }).token;
       expect(token.length).toBeGreaterThanOrEqual(24);
 
@@ -408,4 +416,28 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
       await client1.close().catch(() => {});
     }
   });
+});
+
+test('status on a clean machine is read-only and init offers usable JSON without agents', async () => {
+  const root = makeTempDir('ptp-clean-');
+  try {
+    const port = String(await getFreePort());
+    const env = {
+      HOME: root, USERPROFILE: root, APPDATA: root, XDG_CONFIG_HOME: root, PATH: root,
+      PIN_TO_PROMPT_DIR: path.join(root, 'store'), PIN_TO_PROMPT_PORT: port,
+    };
+    const status = await runBuiltCli(['status'], env);
+    expect(status.code).toBe(0);
+    expect(status.stdout).toContain('Bridge: not running');
+    expect(status.stdout).toContain('Pairing token initialized: no');
+    expect(status.stdout).toContain('Configured agents: none');
+    expect(status.stdout).toContain('Open batches: 0');
+    expect(fs.readdirSync(root)).toEqual([]);
+    const setup = await runBuiltCli(['init', '--no-pair'], env);
+    expect(setup.code).toBe(0);
+    const json = JSON.parse(setup.stdout.slice(setup.stdout.indexOf('{')));
+    expect(json.mcpServers['pin-to-prompt']).toEqual({ command: 'npx', args: ['-y', 'pin-to-prompt-mcp', '--port', port] });
+  } finally {
+    removeDirSafe(root);
+  }
 });

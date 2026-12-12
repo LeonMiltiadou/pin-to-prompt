@@ -50,6 +50,7 @@ export async function getFreePort(): Promise<number> {
       const { port } = addr;
       server.close((err) => {
         if (err) reject(err);
+        else if (port === 47832) resolve(getFreePort());
         else resolve(port);
       });
     });
@@ -464,6 +465,7 @@ export interface MockTargetsWebhookHandle {
   port: number;
   dispatches: RecordedDispatchRequest[];
   setFailDispatch: (fail: boolean) => void;
+  setFailTargets: (fail: boolean) => void;
   setTargets: (targets: MockWebhookTarget[]) => void;
   close: () => Promise<void>;
 }
@@ -474,6 +476,7 @@ export async function startMockTargetsWebhookServer(options: {
 }): Promise<MockTargetsWebhookHandle> {
   let currentTargets = [...options.targets];
   let failDispatch = false;
+  let failTargets = false;
   const dispatches: RecordedDispatchRequest[] = [];
 
   const server = http.createServer((req, res) => {
@@ -486,9 +489,9 @@ export async function startMockTargetsWebhookServer(options: {
     }
 
     if (req.method === 'GET' && req.url === '/targets') {
-      res.statusCode = 200;
+      res.statusCode = failTargets ? 500 : 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ targets: currentTargets }));
+      res.end(JSON.stringify(failTargets ? { error: 'Unavailable' } : { targets: currentTargets }));
       return;
     }
 
@@ -536,6 +539,9 @@ export async function startMockTargetsWebhookServer(options: {
     port: addr.port,
     url: `http://127.0.0.1:${addr.port}`,
     dispatches,
+    setFailTargets: (fail: boolean) => {
+      failTargets = fail;
+    },
     setFailDispatch: (fail: boolean) => {
       failDispatch = fail;
     },
