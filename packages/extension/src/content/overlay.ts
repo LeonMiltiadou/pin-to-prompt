@@ -1047,7 +1047,7 @@ class PinToPromptOverlay {
     this.targetTriggerBtn.classList.toggle('is-targeted', Boolean(activeTarget));
     this.targetTriggerBtn.title = activeTarget
       ? `Target: ${activeTarget.name}`
-      : missing ? 'Your saved target is unavailable' : 'Target: Local inbox (auto-copy "Fix pins #id")';
+      : missing ? 'Your saved target is unavailable' : 'Target: Local inbox (copy batch prompt)';
 
     const focused = this.targetMenuEl.querySelector<HTMLElement>(':focus')?.dataset.targetId;
     const scrollTop = this.targetMenuEl.scrollTop;
@@ -1128,7 +1128,7 @@ class PinToPromptOverlay {
       createOption({
         id: null,
         title: 'Local inbox (copy #id)',
-        subtitle: 'Auto-copy "Fix pins #id" for any chat',
+        subtitle: 'Copy a pin-to-prompt batch prompt for any chat',
         selected: this.selectedTargetId === null,
       }),
     );
@@ -1378,7 +1378,7 @@ class PinToPromptOverlay {
           // Backwards-compatible fallback when paired to a pre-batch bridge daemon
           this.showToast(`Sent ${response.count ?? this.pins.length} pins to agent. Ask it to "fix my pins".`);
         } else {
-          const pointer = `Fix pins ${batchId}`;
+          const pointer = `Check pin-to-prompt batch ${batchId} (get_pins) and fix the pins.`;
           if (response.dispatched === true) {
             const targetLabel = response.targetName || selectedTarget?.name || 'target';
             this.showToast(`Sent ${batchId} → ${targetLabel}`);

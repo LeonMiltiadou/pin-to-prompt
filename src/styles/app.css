@@ -92,8 +92,8 @@ em { color: var(--coral); font-style: normal }
 .result { min-height: 160px; padding: 26px 6%; display: flex; flex-direction: column; justify-content: center; gap: 10px }
 .result h2 { font-size: clamp(18px, 1.8vw, 23px); letter-spacing: -.65px; line-height: 1.25 }
 .result p { color: #cccbd4; font-size: 15px }
-.prompt { font-size: 14px }
-.prompt code { color: var(--coral); font-size: 17px }
+.prompt { flex-wrap: wrap; font-size: 14px }
+.prompt code { order: 1; width: 100%; color: var(--coral); font-size: 16px; text-wrap: balance }
 .prompt button { margin-left: auto; color: var(--muted); font-size: 13px }
 .prompt button:hover { color: white }
 .payload { flex-wrap: wrap; font-size: 13px }

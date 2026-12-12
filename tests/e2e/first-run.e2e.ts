@@ -35,11 +35,12 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Pin the bug');
     await page.screenshot({ path: test.info().outputPath('landing.png') });
     await page.getByRole('button', { name: 'Checkout' }).click();
-    await expect(page.getByText('Fix pins #1')).toBeVisible();
+    await expect(page.getByText('Check pin-to-prompt batch #1 (get_pins) and fix the pins.')).toBeVisible();
     await expect(page.locator('.pin')).toHaveText('1');
     await expect(page.locator('.payload')).toContainText('#checkout');
     await expect(page.locator('.payload')).toContainText('CheckoutButton');
     await page.mouse.move(0, 0);
+    await page.locator('.demo').screenshot({ path: test.info().outputPath('demo.png') });
     await page.screenshot({ path: test.info().outputPath('pinned.png'), clip: { x: 66, y: 0, width: 1220, height: Math.ceil(await page.locator('.trust').evaluate(el => el.getBoundingClientRect().bottom)) + 8 } });
     await page.getByRole('button', { name: 'Agent view' }).click();
     const dialog = page.getByRole('dialog');
@@ -145,7 +146,7 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     await expect(page.locator('.ptp-toast')).toBeVisible();
     const toast = (await page.locator('.ptp-toast').boundingBox())!;
     await page.getByRole('button', { name: 'Send to Agent' }).click();
-    await expect(page.locator('.ptp-toast')).toContainText('Fix pins #1');
+    await expect(page.locator('.ptp-toast')).toContainText('Check pin-to-prompt batch #1 (get_pins) and fix the pins.');
     const status = await runBuiltCli(['status'], env);
     expect(status.stdout).toContain('Open batches: 1');
     const client = new Client({ name: 'first-run', version: '1' });

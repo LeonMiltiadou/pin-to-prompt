@@ -11,7 +11,7 @@ import {
   resolveTargetsToken,
   resolveTargetsUrl,
 } from './config.js';
-import { configuredAgents, configureAgents, formatInitSummary, openUrlInBrowser } from './init.js';
+import { configuredAgents, configureAgents, formatInitSummary, installedSkills, openUrlInBrowser } from './init.js';
 import { DEFAULT_PAIR_TTL_MS, PairingManager } from './pairing.js';
 import { createPinMcpServer } from './server.js';
 import { PinStore } from './store.js';
@@ -36,6 +36,7 @@ function printHelp(): void {
       '  --only <agents>                   Comma-separated list: claude-code,codex,gemini,antigravity,cursor,windsurf,claude-desktop,pi',
       '  --local                           Register local `node <cli-path>` instead of `npx -y pin-to-prompt-mcp`',
       '  --no-open                         Print the pairing link without opening the browser',
+      '  --no-skill                        Skip installing the pin-to-prompt skill',
       '  --no-pair                         Configure agents only (skip browser pairing step)',
       '  --port <port>                     Override localhost bridge port (default: 47832)',
       '',
@@ -298,6 +299,7 @@ async function main(): Promise<void> {
     process.stdout.write([
       `Bridge: ${running ? 'running' : 'not running'} (http://${BRIDGE_HOST}:${port})`,
       `Pairing token initialized: ${config ? 'yes' : 'no'}`,
+      `Installed skills: ${installedSkills().join(', ') || 'none'}`,
       `Configured agents: ${configuredAgents().join(', ') || 'none'}`,
       `Open batches: ${stats.openBatchCount}`,
       ...(config && args.includes('--print-token') ? [config.token] : []),
@@ -319,6 +321,7 @@ async function main(): Promise<void> {
       cliPath,
       port,
       dryRun,
+      noSkill: args.includes('--no-skill'),
       only: only.length > 0 ? only : undefined,
     });
     const summary = formatInitSummary(results, { dryRun, local, port, cliPath });

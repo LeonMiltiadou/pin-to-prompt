@@ -61,6 +61,7 @@ export interface AgentConfigResult {
   configPath: string;
   status: AgentConfigStatus;
   error?: string;
+  skill?: string;
 }
 
 export interface ConfigureAgentsOptions {
@@ -71,6 +72,7 @@ export interface ConfigureAgentsOptions {
   cliPath?: string;
   port?: number;
   dryRun?: boolean;
+  noSkill?: boolean;
   only?: string[];
   commandExists?: (cmd: string) => boolean;
 }
@@ -560,6 +562,43 @@ function agentTargets(options: ConfigureAgentsOptions): AgentTarget[] {
   ];
 }
 
+const skillRoots: Partial<Record<AgentId, string>> = {
+  'claude-code': '.claude',
+  codex: '.codex',
+  gemini: '.gemini/config',
+  antigravity: '.gemini/config',
+  cursor: '.cursor',
+  pi: '.pi/agent',
+};
+
+function skillPath(agent: AgentId, home = os.homedir()): string | undefined {
+  const root = skillRoots[agent];
+  return root && path.join(home, root, 'skills', 'pin-to-prompt', 'SKILL.md');
+}
+
+function installSkill(file: string, dryRun: boolean): string {
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (existing && !existing.isFile()) return 'kept existing path';
+  const source = fs.readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  if (existing) {
+    return fs.readFileSync(file, 'utf8') === source ? 'up to date' : 'kept existing file';
+  }
+  if (dryRun) return 'would install';
+  writeFileAtomic(file, source);
+  return 'installed';
+}
+
+export function installedSkills(): string[] {
+  return agentTargets({ commandExists: () => false }).filter(target => {
+    const file = skillPath(target.agent);
+    try {
+      return target.detected && file && fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+    } catch {
+      return false;
+    }
+  }).map(target => target.label);
+}
+
 // Inspect registrations independent of the launcher, port or remote transport.
 export function configuredAgents(): string[] {
   return agentTargets({ commandExists: () => false }).filter(({ configPath, format }) => {
@@ -579,6 +618,7 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
   const dryRun = Boolean(options.dryRun);
   const onlySet = options.only?.length ? new Set(parseOnlyAgents(options.only)) : null;
   const results: AgentConfigResult[] = [];
+  const skills = new Set<string>();
 
   for (const target of targets) {
     if (onlySet) {
@@ -607,11 +647,18 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
         status = upsertJsonMcpConfig(target.configPath, spec, target.format === 'json-claude', dryRun);
       }
 
+      const file = !options.noSkill && skillPath(target.agent, options.homeDir);
+      let skill: string | undefined;
+      if (file && !skills.has(file)) {
+        skill = `Skill: ${installSkill(file, dryRun)}  ${file}`;
+        skills.add(file);
+      }
       results.push({
         agent: target.agent,
         label: target.label,
         configPath: target.configPath,
         status,
+        skill,
       });
     } catch (err: unknown) {
       results.push({
@@ -654,6 +701,7 @@ export function formatInitSummary(
             ? '[would configure]'
             : '[up to date]';
       lines.push(`  ${badge.padEnd(18)} ${item.label}${options.dryRun ? '  ' + item.configPath : ''}`);
+      if (item.skill) lines.push(`    ${item.skill}`);
     }
     for (const item of errors) {
       lines.push(`  ${'[error]'.padEnd(18)} ${item.label.padEnd(15)} ${item.configPath} (${item.error})`);

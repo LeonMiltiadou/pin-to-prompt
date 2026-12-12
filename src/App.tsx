@@ -97,7 +97,7 @@ function Demo() {
     </div>
     <div className="result" aria-live="polite">
       {pinned ? <>
-        <div className="prompt"><span>You paste</span><code>Fix pins #1</code><button onClick={reset}><RotateCcw size={14}/> Reset</button></div>
+        <div className="prompt"><span>You paste</span><code>Check pin-to-prompt batch #1 (get_pins) and fix the pins.</code><button onClick={reset}><RotateCcw size={14}/> Reset</button></div>
         <p>“Make the full Checkout label visible.”</p>
         <div className="payload">
           <code>#checkout</code><code>&lt;CheckoutButton /&gt;</code>
@@ -127,7 +127,7 @@ export default function App() {
       <section className="intro">
         <div className="eyebrow"><Chrome size={16}/> Chrome extension + MCP</div>
         <h1>Pin the bug.<br/><em>Skip the essay.</em></h1>
-        <p>Click a UI bug in Chrome, add a note, then paste three words into Claude, Codex, Gemini or Cursor.</p>
+        <p>Click a UI bug in Chrome, add a note, then paste the copied prompt into Claude, Codex, Gemini or Cursor.</p>
       </section>
       <Demo/>
       <Setup/>

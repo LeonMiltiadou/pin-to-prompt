@@ -1,6 +1,10 @@
 # Pin-to-Prompt
 
-Click a UI bug in Chrome, add a note and paste **Fix pins #1** into your coding agent. It gets an annotated screenshot, DOM selectors, styles and component hints.
+Click a UI bug in Chrome, add a note and paste the copied prompt into your coding agent.
+
+> Check pin-to-prompt batch #1 (get_pins) and fix the pins.
+
+Your agent gets an annotated screenshot, DOM selectors, styles and component hints.
 
 Works with **Claude Code, Claude Desktop, Codex, Gemini, Antigravity, Cursor, Windsurf and Pi**. [Try the demo](https://pin-to-prompt.vercel.app/).
 
@@ -21,7 +25,7 @@ Open the pairing link in Chrome if another browser opens. Reload your agent. Pre
 <summary>Pairing help and privacy</summary>
 
 - Installed Chrome's extension second? Click **Retry pairing**. After 60 seconds, run `npx -y pin-to-prompt-mcp pair` for a fresh link.
-- Run `npx -y pin-to-prompt-mcp status` to check the local bridge, token initialization, agent registrations and open batches. A saved token alone doesn't confirm Chrome is paired.
+- Run `npx -y pin-to-prompt-mcp status` to check the local bridge, token initialization, agent registrations, installed skills and open batches. A saved token alone doesn't confirm Chrome is paired.
 - If the bridge is offline, open or reload your agent or choose **Copy instead**. Your pins stay on the page.
 - Pin-to-Prompt uses a local bridge by default. It requires no account and uploads nothing to a Pin-to-Prompt cloud. Your agent or a remote bridge you configure may send data elsewhere.
 - Use **Redact** and drag over sensitive areas before sending. Pixelation affects the screenshot only. Check DOM text, page URLs and console logs separately.
@@ -32,6 +36,7 @@ Open the pairing link in Chrome if another browser opens. Reload your agent. Pre
 <summary>Advanced setup, batch routing, webhooks and remote bridges</summary>
 
 Useful `init` / `pair` flags:
+- `--no-skill`: skip the companion skill that `init` installs for Claude Code, Codex CLI, Gemini CLI / Antigravity, Cursor and Pi. Run `pin-to-prompt-mcp status` to see installed skills.
 - `--dry-run`: preview detected agents and planned edits without changing files
 - `--only claude-code,codex,cursor`: configure specific agents only
 - `--local`: register `node /abs/path/to/packages/mcp/dist/cli.js` instead of `npx -y pin-to-prompt-mcp`
@@ -52,7 +57,7 @@ By default the Chrome dock stays uncluttered with zero extra dropdowns. Power us
 
 - `GET <targets-url>/targets` -> returns `{ "targets": [{ "id": "...", "name": "...", "subtitle": "...", "status": "active" }] }`.
 - `POST <targets-url>/dispatch` -> receives `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }` after the batch is safely stored in `PinStore`, so the target agent can immediately call `get_pins({ batchId })`.
-- If the webhook is unreachable or returns an error, the batch is still saved locally and Chrome automatically falls back to copying `Fix pins #<n>`.
+- If the webhook is unreachable or returns an error, the batch is still saved locally and Chrome automatically falls back to copying `Check pin-to-prompt batch #<n> (get_pins) and fix the pins.`.
 
 ## Always-On Daemon & Remote Bridges (`--daemon` + `/mcp`)
 
