@@ -7,3 +7,5 @@ dist/
 screenshot-*.png
 .video-tmp/
 packages/extension/pin-to-prompt-extension.zip
+test-results/
+playwright-report/

@@ -294,7 +294,7 @@ async function main(): Promise<void> {
       dryRun,
       only: only.length > 0 ? only : undefined,
     });
-    process.stdout.write(formatInitSummary(results, { dryRun, local }));
+    process.stdout.write(formatInitSummary(results, { dryRun, local, port }));
 
     const hasErrors = results.some((r) => r.status === 'error');
     if (dryRun || noPair) {

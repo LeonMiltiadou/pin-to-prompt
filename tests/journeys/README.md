@@ -1,0 +1,30 @@
+# AI User-Journey QA Prompts
+
+These prompts are real end-to-end QA scripts designed for an AI agent to run against the **built Pin-to-Prompt Chrome extension and MCP server** in a real Chromium browser — never mocks, never stubbed bridges, and never synthetic DOM snapshots.
+
+## Rules for Any AI QA Agent Running These Journeys
+
+1. **Always test the real built artifacts:**
+   - Run `npm run build:all` first so `packages/extension/dist` and `packages/mcp/dist/cli.js` match the current branch.
+   - Launch real Chromium with `--load-extension=<abs>/packages/extension/dist` (under `xvfb-run -a` on headless Linux).
+   - Spawn the real built `node packages/mcp/dist/cli.js` binary with an isolated temporary `PIN_TO_PROMPT_DIR`, temporary `HOME`, and ephemeral `--port` (never disturb a developer's live `~/.pin-to-prompt` store or port `47832`).
+2. **Never stub or short-circuit failures:**
+   - Do not fake `chrome.runtime` messages, do not mock `/pair/redeem` or `/pins`, and do not skip visual checks.
+   - If a step behaves unexpectedly, feels confusing to a first-time stranger, or fails visually, record it honestly as a finding instead of working around it silently.
+3. **Always inspect real screenshots with your own eyes:**
+   - Capture screenshots of key UI states (the `/pair` confirmation page, the extension popup, the Pin Mode overlay on light & dark surfaces, the blurred secret region, the composited PNG returned by `get_pins`, and the green resolved pin state).
+   - Open and visually inspect every captured PNG before marking a journey passed. Look for contrast issues, clipped labels, overlapping popovers, unreadable numbers on light/dark backgrounds, or leaked unredacted text.
+4. **Report structured findings:**
+   - For each journey, report:
+     - **Verdict:** PASS / PASS WITH FRICTION / FAIL
+     - **Visual inspection notes:** what you actually saw in the screenshots (specifically calling out readability on light and dark backgrounds and whether redaction fully obscured the target text)
+     - **UX friction / bugs found:** ranked by severity, written from a first-time stranger's perspective
+
+## Journey Index
+
+| # | Journey | Focus |
+|---|---|---|
+| 01 | [`01-stranger-install-and-pair.md`](01-stranger-install-and-pair.md) | First-time stranger installs unpacked extension, runs `init`, completes 1-click `/pair#<nonce>` pairing, verifies green **Connected** popup badge without manual token copy-paste. |
+| 02 | [`02-pin-redact-and-fix-via-mcp.md`](02-pin-redact-and-fix-via-mcp.md) | Developer enables Pin Mode on a light/dark app, pins 2 issues, tests `Esc` accidental-click cancel, pixelates a secret, sends to agent, calls `get_pins`, visually inspects the annotated PNG, calls `resolve_pins`, confirms green resolved badges in Chrome. |
+| 03 | [`03-standalone-copy-no-mcp.md`](03-standalone-copy-no-mcp.md) | User tries Pin Mode before wiring MCP, drops pins, uses 1-click **Copy**, verifies clean structured Markdown prompt with DOM context and zero format-tab clutter. |
+| 04 | [`04-remote-daemon-http-mcp.md`](04-remote-daemon-http-mcp.md) | Developer runs persistent `--daemon` with Streamable HTTP `/mcp`, configures a custom **Bridge URL** in the popup, checks auth enforcement, and completes a full `get_pins` + `resolve_pins` round-trip. |

@@ -1,0 +1,40 @@
+# Journey 01 — First-Time Stranger Install & 1-Click Auto-Pairing
+
+## Persona & Goal
+You are a developer who just discovered Pin-to-Prompt. You have never configured it before. You want to load the Chrome extension, run a single CLI setup command, pair the extension automatically without manually copying tokens, and confirm it is connected in under a minute.
+
+## Environment Setup (Isolated)
+1. Ensure the repo is freshly built: `npm run build:all`.
+2. Create an isolated temp workspace directory with:
+   - A clean temp `HOME` seeded with realistic pre-existing configs for at least Claude Code (`~/.claude.json`), Codex (`~/.codex/config.toml`), and Cursor (`~/.cursor/mcp.json`) containing unrelated existing entries.
+   - An isolated temp `PIN_TO_PROMPT_DIR` and an ephemeral free port (do **not** use port `47832` or the real `~/.pin-to-prompt`).
+3. Start the real built daemon on that ephemeral port (`node packages/mcp/dist/cli.js --daemon --port <PORT>`).
+4. Launch real Chromium with `--load-extension=<abs>/packages/extension/dist` and an isolated user-data directory.
+
+## Steps to Execute
+1. **Check the unconfigured popup first:**
+   - Open `chrome-extension://<EXTENSION_ID>/popup.html`.
+   - Take a screenshot.
+   - Verify the status badge clearly tells a first-time user they are **Not paired**, and that the Quick Setup command (`npx -y pin-to-prompt-mcp init`) is immediately visible and legible.
+2. **Run universal `init`:**
+   - Run `node packages/mcp/dist/cli.js init --no-open --port <PORT>` inside the isolated `HOME` and `PIN_TO_PROMPT_DIR`.
+   - Confirm it prints a clean summary configuring the detected agents, leaves all pre-existing unrelated settings untouched, and outputs a single-use `http://127.0.0.1:<PORT>/pair#<nonce>` link.
+   - Re-run `init --no-open --no-pair --port <PORT>` and confirm it reports `[up to date]` without duplicating config entries.
+3. **Complete 1-click browser pairing:**
+   - Open the printed `http://127.0.0.1:<PORT>/pair#<nonce>` URL in Chromium.
+   - Wait for auto-pairing to complete, then take a screenshot of the confirmation page.
+   - Verify:
+     - The page updates to **"Paired! You can close this tab."** with a green checkmark state.
+     - The `#<nonce>` fragment is immediately stripped from `window.location.hash` / address bar.
+4. **Verify single-use replay rejection:**
+   - Open the exact same `/pair#<nonce>` URL a second time in a new tab.
+   - Verify it fails cleanly with **"Pairing failed"** and an actionable recovery hint (never silently re-pairing).
+5. **Confirm green Connected badge in popup:**
+   - Re-open `chrome-extension://<EXTENSION_ID>/popup.html` and take a screenshot.
+   - Verify the status badge is green **Connected**, the Bridge URL matches `http://127.0.0.1:<PORT>`, and the token field is auto-populated (masked by default, toggleable with **Show**) without ever manually pasting a token.
+
+## Visual & UX Inspection Checklist
+- Inspect every screenshot taken during the journey.
+- Does the popup look clean, uncrowded, and instantly understandable to someone who has never read the README?
+- Does the `/pair` confirmation page clearly confirm success and tell the user what shortcut (`Alt+Shift+P`) to press next?
+- Note any awkward wrapping, clipped text, confusing wording, or friction points.

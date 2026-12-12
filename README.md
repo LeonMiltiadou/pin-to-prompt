@@ -63,10 +63,12 @@ npx -y pin-to-prompt-mcp --daemon
 
 ```bash
 npm run build:all
-npm run test:all
+npm test                 # real Chromium + unpacked extension + live MCP/CLI E2E suite
 npm run package:extension
 npm pack --workspace=packages/mcp --dry-run
 ```
+
+For real human-like exploratory QA, run the AI user-journey prompts in [`tests/journeys/`](tests/journeys/README.md) against the built extension and MCP server.
 
 Environment overrides:
 - `PIN_TO_PROMPT_PORT`: bridge port (default `47832`).

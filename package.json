@@ -14,11 +14,8 @@
     "package:extension": "npm --workspace=packages/extension run package",
     "build:all": "npm run build && npm run build:mcp && npm run build:extension",
     "preview": "vite preview --port 4174",
-    "test": "vitest run",
-    "test:mcp": "npm --workspace=packages/mcp test",
-    "test:extension": "npm --workspace=packages/extension test",
-    "test:all": "npm test && npm run test:mcp && npm run test:extension",
-    "test:watch": "vitest"
+    "test": "npm run test:e2e",
+    "test:e2e": "node scripts/run-e2e.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
@@ -26,11 +23,12 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.59.1",
+    "@types/node": "^22.10.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.2",
-    "vite": "^6.0.3",
-    "vitest": "^2.1.8"
+    "vite": "^6.0.3"
   }
 }

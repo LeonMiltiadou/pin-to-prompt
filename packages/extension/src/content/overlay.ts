@@ -359,6 +359,7 @@ class PinToPromptOverlay {
       document.documentElement.style.cursor = '';
       this.redactStart = null;
       this.redactPreview.style.display = 'none';
+      this.hideToast();
     }
     this.updateDockState();
   }
@@ -1016,6 +1017,16 @@ class PinToPromptOverlay {
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.style.display = 'none';
     }, 3200);
+  }
+
+  private hideToast(): void {
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.toastEl) {
+      this.toastEl.style.display = 'none';
+    }
   }
 }
 
