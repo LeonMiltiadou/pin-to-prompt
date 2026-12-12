@@ -46,6 +46,10 @@ export function extractOrigin(url: string): string {
   }
 }
 
+export function getEffectiveBatchKey(pin: PinRecord): string {
+  return normalizeBatchId(pin.batchId) ?? `legacy:${extractOrigin(pin.url)}`;
+}
+
 function createEmptyStore(nextBatchNumber = 1): PinStoreData {
   return {
     version: 1,
@@ -261,37 +265,47 @@ export class PinStore {
         ...(targetName ? { targetName } : {}),
       };
 
-      const createdPins: PinRecord[] = input.pins.map((item, idx) => ({
-        id:
+      const existingPinIds = new Set(store.pins.map((p) => p.id));
+      const createdPins: PinRecord[] = input.pins.map((item, idx) => {
+        const requestedId =
           typeof item.id === 'string' && item.id.trim()
             ? item.id.trim()
-            : `pin_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
-        batchId,
-        number: typeof item.number === 'number' && Number.isFinite(item.number) ? item.number : idx + 1,
-        note: String(item.note ?? '').trim(),
-        status: 'open',
-        createdAt: now,
-        url: input.url,
-        title: input.title || '',
-        viewport: {
-          width: Number(input.viewport?.width) || 0,
-          height: Number(input.viewport?.height) || 0,
-          dpr: Number(input.viewport?.dpr) || 1,
-        },
-        element: item.element,
-        consoleErrors,
-        ...(captureId ? { captureId } : {}),
-      }));
+            : `pin_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        // Never steal or overwrite pin IDs that belong to earlier batches
+        let uniqueId = requestedId;
+        if (existingPinIds.has(uniqueId)) {
+          uniqueId = `${requestedId}_b${batchNumber}`;
+          while (existingPinIds.has(uniqueId)) {
+            uniqueId = `${requestedId}_b${batchNumber}_${crypto.randomBytes(2).toString('hex')}`;
+          }
+        }
+        existingPinIds.add(uniqueId);
+
+        return {
+          id: uniqueId,
+          batchId,
+          number: typeof item.number === 'number' && Number.isFinite(item.number) ? item.number : idx + 1,
+          note: String(item.note ?? '').trim(),
+          status: 'open',
+          createdAt: now,
+          url: input.url,
+          title: input.title || '',
+          viewport: {
+            width: Number(input.viewport?.width) || 0,
+            height: Number(input.viewport?.height) || 0,
+            dpr: Number(input.viewport?.dpr) || 1,
+          },
+          element: item.element,
+          consoleErrors,
+          ...(captureId ? { captureId } : {}),
+        };
+      });
 
       if (captureRecord && captureId) {
         store.captures[captureId] = captureRecord;
       }
       store.batches[batchId] = batch;
-
-      // Replace existing pins with the same id so re-sending updated pins from the same tab stays clean
-      const incomingIds = new Set(createdPins.map((p) => p.id));
-      const keptPins = store.pins.filter((p) => !incomingIds.has(p.id));
-      store.pins = [...keptPins, ...createdPins];
+      store.pins = [...store.pins, ...createdPins];
 
       this.pruneUnreferencedAssets(store);
       this.writeStoreAtomic(store);
@@ -319,7 +333,7 @@ export class PinStore {
       if (urlFilter && !pin.url.toLowerCase().includes(urlFilter)) {
         return false;
       }
-      if (batchFilter && normalizeBatchId(pin.batchId) !== batchFilter) {
+      if (batchFilter && getEffectiveBatchKey(pin) !== batchFilter) {
         return false;
       }
       return true;
@@ -354,7 +368,7 @@ export class PinStore {
     const grouped = new Map<string, PinRecord[]>();
 
     for (const pin of store.pins) {
-      const key = normalizeBatchId(pin.batchId) ?? `legacy:${extractOrigin(pin.url)}`;
+      const key = getEffectiveBatchKey(pin);
       const list = grouped.get(key) ?? [];
       list.push(pin);
       grouped.set(key, list);
@@ -423,6 +437,10 @@ export class PinStore {
     const batchId = normalizeBatchId(options.batchId);
     const idSet = options.pinIds && options.pinIds.length > 0 ? new Set(options.pinIds) : null;
 
+    if (options.all && (batchId || idSet)) {
+      throw new Error('Do not combine all: true with batchId or pinIds');
+    }
+
     if (!options.all && !batchId && !idSet) {
       throw new Error('Provide batchId, pinIds, or set all: true');
     }
@@ -435,7 +453,7 @@ export class PinStore {
         if (pin.status !== 'open') continue;
         const matches =
           Boolean(options.all) ||
-          ((!batchId || normalizeBatchId(pin.batchId) === batchId) && (!idSet || idSet.has(pin.id)));
+          ((!batchId || getEffectiveBatchKey(pin) === batchId) && (!idSet || idSet.has(pin.id)));
 
         if (matches) {
           pin.status = 'resolved';
@@ -458,14 +476,18 @@ export class PinStore {
     clearedCaptures: number;
     batchId?: string;
   } {
+    const hasBatchSelector = options.batchId !== undefined;
     const batchId = normalizeBatchId(options.batchId);
+    if (hasBatchSelector && !batchId) {
+      throw new Error('batchId must not be empty; omit batchId to clear all pins');
+    }
 
     return this.withLock(() => {
       const store = this.readStore();
 
       if (batchId) {
         const before = store.pins.length;
-        store.pins = store.pins.filter((p) => normalizeBatchId(p.batchId) !== batchId);
+        store.pins = store.pins.filter((p) => getEffectiveBatchKey(p) !== batchId);
         const clearedPins = before - store.pins.length;
         delete store.batches[batchId];
         const clearedCaptures = this.pruneUnreferencedAssets(store);

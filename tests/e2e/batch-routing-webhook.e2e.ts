@@ -246,7 +246,51 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       expect(singleOpenContent[0].text).not.toContain('Tighten horizontal padding on Billing Upgrade CTA');
       expect(singleOpenContent[1].type).toBe('image');
 
-      // 3f. Scoped clear_pins({ batchId: "#2" }) removes ONLY #2
+      // 3f. Blank batchId in clear_pins must error and NEVER wipe all batches
+      const blankClearRes = await client.callTool({
+        name: 'clear_pins',
+        arguments: { batchId: '   ' },
+      });
+      expect(blankClearRes.isError).toBe(true);
+      const stillOpenCheck = await client.callTool({
+        name: 'get_pins',
+        arguments: { batchId: '#2', includeScreenshot: false },
+      });
+      expect((stillOpenCheck.content as Array<{ text?: string }>)[0]?.text).toContain(
+        'Make Export CSV button primary indigo in Analytics Studio',
+      );
+
+      // 3g. Re-sending from Site B after adding a second pin creates Batch #3 without destroying Batch #2
+      await pageB.bringToFront();
+      await pageB.locator('#dark-webhook-btn').click();
+      await expect(noteInputB).toBeVisible();
+      await noteInputB.fill('Second pin added on Analytics Studio');
+      await noteInputB.press('Enter');
+      await pageB.locator('#pin-to-prompt-root .ptp-send-btn').click();
+      await expect(pageB.locator('#pin-to-prompt-root .ptp-toast')).toContainText('Sent as #3 · Copied "Fix pins #3"');
+
+      const preservedBatch2 = await client.callTool({
+        name: 'get_pins',
+        arguments: { batchId: '#2', includeScreenshot: false },
+      });
+      expect((preservedBatch2.content as Array<{ text?: string }>)[0]?.text).toContain(
+        'Make Export CSV button primary indigo in Analytics Studio',
+      );
+      const batch3Check = await client.callTool({
+        name: 'get_pins',
+        arguments: { batchId: '#3', includeScreenshot: false },
+      });
+      expect((batch3Check.content as Array<{ text?: string }>)[0]?.text).toContain(
+        'Second pin added on Analytics Studio',
+      );
+
+      // 3h. Scoped clear_pins removes only the requested batch
+      const clear3Res = await client.callTool({
+        name: 'clear_pins',
+        arguments: { batchId: '#3' },
+      });
+      expect((clear3Res.content as Array<{ text?: string }>)[0]?.text).toContain('from batch #3');
+
       const clear2Res = await client.callTool({
         name: 'clear_pins',
         arguments: { batchId: '#2' },

@@ -11,7 +11,7 @@ import { isLoopbackBridgeUrl, normalizeServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot } from './compositor';
 
 const STORAGE_KEY = 'pinToPromptSettings';
-const ORIGIN_TARGETS_STORAGE_KEY = 'pinToPromptOriginTargets';
+const ORIGIN_TARGET_KEY_PREFIX = 'pinToPromptOriginTarget:';
 
 async function loadSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.local.get(STORAGE_KEY);
@@ -130,24 +130,20 @@ async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
 
 async function loadOriginTarget(origin: string): Promise<string | null> {
   if (!origin) return null;
-  const result = await chrome.storage.local.get(ORIGIN_TARGETS_STORAGE_KEY);
-  const map = result[ORIGIN_TARGETS_STORAGE_KEY] as Record<string, string> | undefined;
-  const val = map?.[origin];
+  const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
+  const result = await chrome.storage.local.get(key);
+  const val = result[key];
   return typeof val === 'string' && val.trim() ? val.trim() : null;
 }
 
 async function saveOriginTarget(origin: string, targetId: string | null): Promise<void> {
   if (!origin) return;
-  const result = await chrome.storage.local.get(ORIGIN_TARGETS_STORAGE_KEY);
-  const map: Record<string, string> = {
-    ...((result[ORIGIN_TARGETS_STORAGE_KEY] as Record<string, string> | undefined) ?? {}),
-  };
+  const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
   if (targetId && targetId.trim()) {
-    map[origin] = targetId.trim();
+    await chrome.storage.local.set({ [key]: targetId.trim() });
   } else {
-    delete map[origin];
+    await chrome.storage.local.remove(key);
   }
-  await chrome.storage.local.set({ [ORIGIN_TARGETS_STORAGE_KEY]: map });
 }
 
 async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
@@ -245,6 +241,7 @@ async function handleSendPins(
     origin?: string;
     count?: number;
     captureId?: string;
+    pins?: Array<{ id: string; number: number; batchId?: string }>;
     dispatched?: boolean;
     targetName?: string;
     dispatchError?: string;
@@ -255,6 +252,9 @@ async function handleSendPins(
     origin: json.origin,
     count: json.count,
     captureId: json.captureId,
+    pins: Array.isArray(json.pins)
+      ? json.pins.map((p) => ({ id: p.id, number: p.number, ...(p.batchId ? { batchId: p.batchId } : {}) }))
+      : undefined,
     dispatched: json.dispatched,
     targetName: json.targetName,
     dispatchError: json.dispatchError,

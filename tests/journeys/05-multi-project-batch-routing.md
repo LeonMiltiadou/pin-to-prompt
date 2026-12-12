@@ -28,18 +28,20 @@ You work on two local web apps at once (for example, a billing dashboard and an 
    - Call unfiltered `get_pins()` again -> now that only `#2` is open, confirm it returns `#2` directly with its screenshot in one call.
 
 ### Part B — Opt-In Generic Targets & Dispatch Webhook (`--targets-url`)
-7. Start a local webhook HTTP server implementing `GET /targets` and `POST /dispatch` (requiring `Authorization: Bearer <SECRET>`).
-8. Start the built daemon with `--targets-url http://127.0.0.1:<WEBHOOK_PORT> --targets-token <SECRET>`.
-9. Open Site A, activate Pin Mode, and confirm a compact target selector pill appears right beside **Send** (defaulting to **Local inbox**).
-10. Click the target pill to open the dropdown menu:
+7. Stop the Part A daemon cleanly (`SIGTERM`) so the same isolated `--port <PORT>` and `PIN_TO_PROMPT_DIR` can be reused.
+8. Start a local webhook HTTP server implementing `GET /targets` and `POST /dispatch` (requiring `Authorization: Bearer <SECRET>`).
+9. Restart the built daemon on the same isolated `--port <PORT>` and `PIN_TO_PROMPT_DIR` with `--targets-url http://127.0.0.1:<WEBHOOK_PORT> --targets-token <SECRET>`:
+   `node packages/mcp/dist/cli.js --daemon --port <PORT> --targets-url http://127.0.0.1:<WEBHOOK_PORT> --targets-token <SECRET>`
+10. Open Site A, activate Pin Mode, and confirm a compact target selector pill appears right beside **Send** (defaulting to **Local inbox**).
+11. Click the target pill to open the dropdown menu:
     - Confirm **Local inbox (copy #id)** and the live targets from `GET /targets` render cleanly with readable contrast and subtitles.
     - Capture a screenshot of the open target picker dropdown over the live page.
-11. Pick a live target, drop a pin, click **Send**, and confirm:
+12. Pick a live target, drop a pin, click **Send**, and confirm:
     - The toast shows `Sent #<n> → <Target Name>`.
     - The webhook received `POST /dispatch` with `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }`.
     - The batch is also stored in `PinStore` and readable via `get_pins({ batchId })`.
-12. Reload Site A and reopen Pin Mode -> confirm the target pill remembers the last-selected target for that origin.
-13. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the batch is still saved safely and the extension falls back to copying `Fix pins #<n>`.
+13. Reload Site A and reopen Pin Mode -> confirm the target pill remembers the last-selected target for that origin.
+14. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the batch is still saved safely and the extension falls back to copying `Fix pins #<n>`.
 
 ## Visual & UX Inspection Checklist
 - Inspect the Part A screenshot: verify the default dock looks completely uncluttered with no target picker element and the `#1` toast is crisp and unobstructed.

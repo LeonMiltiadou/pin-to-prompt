@@ -64,6 +64,7 @@ async function fetchTargetsFromWebhook(targetsUrl: string, targetsToken?: string
     });
 
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       return {
         enabled: true,
         targets: [],
@@ -692,7 +693,7 @@ export function createBridgeServerContext(options: {
       }
 
       if (req.method === 'DELETE' && pathname === '/pins') {
-        const batchId = reqUrl.searchParams.get('batchId') || undefined;
+        const batchId = reqUrl.searchParams.has('batchId') ? (reqUrl.searchParams.get('batchId') ?? '') : undefined;
         const result = store.clearPins({ batchId });
         sendJson(res, 200, { ok: true, ...result }, origin);
         return;

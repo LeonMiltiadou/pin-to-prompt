@@ -83,14 +83,18 @@ export async function startBuiltDaemon(options: {
     cliArgs.push('--targets-token', options.targetsToken);
   }
 
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: options.homeDir,
+    USERPROFILE: options.homeDir,
+    PIN_TO_PROMPT_DIR: options.storeDir,
+    PIN_TO_PROMPT_PORT: String(options.port),
+  };
+  delete env.PIN_TO_PROMPT_TARGETS_URL;
+  delete env.PIN_TO_PROMPT_TARGETS_TOKEN;
+
   const proc = spawn(process.execPath, cliArgs, {
-    env: {
-      ...process.env,
-      HOME: options.homeDir,
-      USERPROFILE: options.homeDir,
-      PIN_TO_PROMPT_DIR: options.storeDir,
-      PIN_TO_PROMPT_PORT: String(options.port),
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

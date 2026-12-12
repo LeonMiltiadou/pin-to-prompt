@@ -101,6 +101,7 @@ export interface SendPinsResult {
   origin?: string;
   count?: number;
   captureId?: string;
+  pins?: Array<{ id: string; number: number; batchId?: string }>;
   dispatched?: boolean;
   targetName?: string;
   dispatchError?: string;

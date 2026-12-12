@@ -174,8 +174,7 @@ export function createToolHandlers(store: PinStore) {
         }
         // Exactly 1 open batch -> return full pins + annotated PNG directly (zero extra round-trips)
         const onlyBatch = openBatches[0];
-        const queryBatchId = onlyBatch.id.startsWith('#') ? onlyBatch.id : undefined;
-        const { pins, captures, batches } = store.getPins({ status: 'open', batchId: queryBatchId });
+        const { pins, captures, batches } = store.getPins({ status: 'open', batchId: onlyBatch.id });
         const content: CallToolResult['content'] = [
           {
             type: 'text',
@@ -230,7 +229,19 @@ export function createToolHandlers(store: PinStore) {
       resolution?: string;
     }): CallToolResult {
       const batchId = normalizeBatchId(args.batchId);
-      if (!args.all && !batchId && (!args.pinIds || args.pinIds.length === 0)) {
+      const hasPinIds = Boolean(args.pinIds && args.pinIds.length > 0);
+      if (args.all && (batchId || hasPinIds)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Do not combine `all: true` with `batchId` or `pinIds`. Pass only one scope.',
+            },
+          ],
+        };
+      }
+      if (!args.all && !batchId && !hasPinIds) {
         return {
           isError: true,
           content: [
@@ -249,7 +260,7 @@ export function createToolHandlers(store: PinStore) {
         resolution: args.resolution,
       });
 
-      const batchSuffix = result.batchId ? ` in batch ${result.batchId}` : '';
+      const batchSuffix = !args.all && result.batchId ? ` in batch ${result.batchId}` : '';
       const summary =
         result.resolvedIds.length === 0
           ? `No open pins matched${batchSuffix}. Remaining open pins: ${result.remainingOpen}.`
@@ -261,6 +272,17 @@ export function createToolHandlers(store: PinStore) {
     },
 
     clearPins(args: { batchId?: string } = {}): CallToolResult {
+      if (args.batchId !== undefined && !normalizeBatchId(args.batchId)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: '`batchId` must not be empty. Pass a batch ID like "#4", or omit `batchId` to clear all stored pins.',
+            },
+          ],
+        };
+      }
       const batchId = normalizeBatchId(args.batchId);
       const result = store.clearPins({ batchId });
       const scope = result.batchId ? ` from batch ${result.batchId}` : '';

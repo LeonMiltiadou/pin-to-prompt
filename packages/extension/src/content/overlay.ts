@@ -15,6 +15,7 @@ import { OVERLAY_CSS } from './styles';
 
 interface PinWithElement extends LocalPin {
   domElement: Element | null;
+  remoteIds: string[];
   isNew?: boolean;
 }
 
@@ -622,8 +623,10 @@ class PinToPromptOverlay {
     const relX = rect.width > 0 ? Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)) : 0.5;
     const relY = rect.height > 0 ? Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)) : 0.5;
 
+    const pinId = `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const pin: PinWithElement = {
-      id: `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: pinId,
+      remoteIds: [pinId],
       number: this.pins.length + 1,
       note: '',
       x: Math.round(clientX),
@@ -1134,7 +1137,7 @@ class PinToPromptOverlay {
             type: 'GET_ORIGIN_TARGET',
             origin: window.location.origin,
           })) as { targetId?: string | null } | undefined;
-          if (saved?.targetId && this.targets.some((t) => t.id === saved.targetId)) {
+          if (saved?.targetId) {
             this.selectedTargetId = saved.targetId;
           }
         } catch {
@@ -1195,10 +1198,16 @@ class PinToPromptOverlay {
       const byId = new Map(res.pins.map((p) => [p.id, p]));
       let changed = false;
       for (const localPin of this.pins) {
-        const remote = byId.get(localPin.id);
-        if (remote && (remote.status !== localPin.status || remote.resolution !== localPin.resolution)) {
-          localPin.status = remote.status;
-          localPin.resolution = remote.resolution;
+        const matchedRemotes = localPin.remoteIds
+          .map((id) => byId.get(id))
+          .filter((p): p is { id: string; status: 'open' | 'resolved'; resolution?: string } => Boolean(p));
+        if (matchedRemotes.length === 0) continue;
+        // Prefer the latest remote record, or resolved if any sent copy was resolved
+        const resolvedRemote = [...matchedRemotes].reverse().find((r) => r.status === 'resolved');
+        const effective = resolvedRemote ?? matchedRemotes[matchedRemotes.length - 1];
+        if (effective.status !== localPin.status || effective.resolution !== localPin.resolution) {
+          localPin.status = effective.status;
+          localPin.resolution = effective.resolution;
           changed = true;
         }
       }
@@ -1270,27 +1279,44 @@ class PinToPromptOverlay {
       }
 
       if (response?.ok) {
-        const batchId = response.batchId || '#1';
-        const pointer = `Fix pins ${batchId}`;
+        // Track any newly assigned batch-scoped pin IDs returned by the bridge
+        if (Array.isArray(response.pins)) {
+          for (const remotePin of response.pins) {
+            const localPin = this.pins.find((p) => p.number === remotePin.number);
+            if (localPin && remotePin.id && !localPin.remoteIds.includes(remotePin.id)) {
+              localPin.remoteIds.push(remotePin.id);
+            }
+          }
+        }
+
+        const batchId = typeof response.batchId === 'string' && response.batchId.trim() ? response.batchId.trim() : null;
         this.sentToBridge = true;
         this.sendBtn.classList.add('is-success');
         this.sendBtn.textContent = 'Sent ✓';
 
-        if (response.dispatched === true) {
-          const targetLabel = response.targetName || selectedTarget?.name || 'target';
-          this.showToast(`Sent ${batchId} → ${targetLabel}`);
-        } else if (response.dispatched === false) {
-          const copied = await this.copyTextToClipboard(pointer);
-          this.showToast(
-            copied
-              ? `Saved as ${batchId} (dispatch failed) · Copied "${pointer}"`
-              : `Saved as ${batchId} (dispatch failed) · Use "${pointer}"`,
-          );
+        if (!batchId) {
+          // Backwards-compatible fallback when paired to a pre-batch bridge daemon
+          this.showToast(`Sent ${response.count ?? this.pins.length} pins to agent. Ask it to "fix my pins".`);
         } else {
-          const copied = await this.copyTextToClipboard(pointer);
-          this.showToast(
-            copied ? `Sent as ${batchId} · Copied "${pointer}"` : `Sent as ${batchId} · Tell your agent: "${pointer}"`,
-          );
+          const pointer = `Fix pins ${batchId}`;
+          if (response.dispatched === true) {
+            const targetLabel = response.targetName || selectedTarget?.name || 'target';
+            this.showToast(`Sent ${batchId} → ${targetLabel}`);
+          } else if (response.dispatched === false) {
+            const copied = await this.copyTextToClipboard(pointer);
+            this.showToast(
+              copied
+                ? `Saved as ${batchId} (dispatch failed) · Copied "${pointer}"`
+                : `Saved as ${batchId} (dispatch failed) · Use "${pointer}"`,
+            );
+          } else {
+            const copied = await this.copyTextToClipboard(pointer);
+            this.showToast(
+              copied
+                ? `Sent as ${batchId} · Copied "${pointer}"`
+                : `Sent as ${batchId} · Tell your agent: "${pointer}"`,
+            );
+          }
         }
 
         window.setTimeout(() => {
