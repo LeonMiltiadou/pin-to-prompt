@@ -1,3 +1,5 @@
+import type { NetworkErrorEntry } from './network.js';
+
 export type PinStatus = 'open' | 'resolved';
 
 export interface BoundingBox {
@@ -14,6 +16,7 @@ export interface DebugSource {
 }
 
 export interface ElementContext {
+  elements?: Array<Pick<ElementContext, 'selector' | 'componentName' | 'text'>>;
   selector: string;
   tag: string;
   id?: string;
@@ -38,7 +41,13 @@ export interface ConsoleErrorEntry {
   timestamp: string;
 }
 
-export interface PinRecord {
+interface Placement {
+  kind?: 'region' | 'element';
+  scrollX?: number;
+  scrollY?: number;
+}
+
+export interface PinRecord extends Placement {
   id: string;
   batchId?: string;
   number: number;
@@ -52,6 +61,8 @@ export interface PinRecord {
   viewport: ViewportInfo;
   element: ElementContext;
   consoleErrors: ConsoleErrorEntry[];
+  networkErrors?: NetworkErrorEntry[];
+  captureIds?: string[];
   captureId?: string;
 }
 
@@ -82,7 +93,14 @@ export interface BatchSummary {
   targetName?: string;
 }
 
-export interface CaptureRecord {
+interface CaptureInfo {
+  pinNumbers: number[];
+  viewport?: ViewportInfo;
+  scrollX?: number;
+  scrollY?: number;
+}
+
+export interface CaptureRecord extends Partial<CaptureInfo> {
   id: string;
   url: string;
   title: string;
@@ -99,7 +117,8 @@ export interface PinStoreData {
   captures: Record<string, CaptureRecord>;
 }
 
-export interface IncomingPinInput {
+export interface IncomingPinInput extends Placement {
+  viewport?: ViewportInfo;
   id?: string;
   number: number;
   note: string;
@@ -112,7 +131,9 @@ export interface PinSubmissionInput {
   viewport: ViewportInfo;
   pins: IncomingPinInput[];
   consoleErrors?: ConsoleErrorEntry[];
+  networkErrors?: NetworkErrorEntry[];
   screenshotDataUrl?: string;
+  captures?: Array<CaptureInfo & { screenshotDataUrl: string }>;
   targetId?: string;
   targetName?: string;
 }

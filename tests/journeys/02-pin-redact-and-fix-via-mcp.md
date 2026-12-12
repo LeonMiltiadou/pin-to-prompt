@@ -1,7 +1,7 @@
 # Journey 02 — Pin, Redact, Send & Resolve via Live MCP
 
 ## Persona & Goal
-You are a developer reviewing a local web app that has both light and dark UI sections, a sensitive API key on screen, and a live console error. You want to drop 2 numbered pins with fix notes, cancel an accidental click with `Esc`, irreversibly blur the secret before capture, send everything to your coding agent via MCP, verify the agent receives an accurate annotated screenshot + DOM context, and watch Chrome flip the pins to green resolved checkmarks once the agent finishes.
+You are a developer reviewing a local web app that has both light and dark UI sections, a sensitive API key on screen, and a live console error. You want to drop 2 numbered pins with fix notes, cancel an accidental click with `Esc`, irreversibly blur the secret before sending, send everything to your coding agent via MCP, verify the agent receives an accurate annotated screenshot + DOM context, and watch Chrome flip the pins to green resolved checkmarks once the agent finishes.
 
 ## Environment Setup (Isolated)
 1. Start from a paired Chromium session from Journey 01 (built unpacked extension + live built `packages/mcp/dist/cli.js --daemon --port <PORT>` on an isolated temp `PIN_TO_PROMPT_DIR`).
@@ -33,7 +33,7 @@ You are a developer reviewing a local web app that has both light and dark UI se
    - Confirm the `"Redacted"` preview box covers the key cleanly, then exit Redact mode and take a screenshot.
 6. **Send to Agent:**
    - Click **Send to Agent** in the floating dock.
-   - Confirm `"Sent ✓"` and the confirmation toast appear, and the overlay cleanly hides itself during screenshot capture so the dock does not pollute the captured PNG.
+   - Confirm `"Sent ✓"` and the confirmation toast appear, and check the returned PNG for any trace of the dock or note editor.
 7. **Act as the AI coding agent via live Streamable HTTP MCP:**
    - Connect a real MCP client to `http://127.0.0.1:<PORT>/mcp` with `Authorization: Bearer <token>`.
    - Call `get_pins` (`status: "open"`, `includeScreenshot: true`).

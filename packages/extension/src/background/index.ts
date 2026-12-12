@@ -183,34 +183,28 @@ async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
   }
 }
 
-async function handleSendPins(
-  payload: SendPinsPayload,
-  tab: chrome.tabs.Tab | undefined,
-): Promise<SendPinsResult> {
+async function captureViewport(tab?: chrome.tabs.Tab) {
+  if (!tab?.id) return;
+  const isActive = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]?.id === tab.id;
+  if (!await isActive()) return;
+  try {
+    const rawDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    if (await isActive()) return { rawDataUrl };
+  } catch (error) {
+    return { retry: String(error).includes('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND') };
+  }
+}
+
+async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult> {
   const settings = await loadSettings();
   if (!settings.token) {
     return { ok: false, error: 'Missing pairing token. Open the Pin-to-Prompt popup to connect.' };
   }
 
-  let screenshotDataUrl: string | undefined;
-
-  if (tab?.windowId !== undefined) {
-    const rawDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    // Restore the toolbar while the image is processed and dispatched.
-    if (tab.id !== undefined) {
-      void chrome.tabs.sendMessage(tab.id, { type: 'SHOW_AFTER_CAPTURE' }).catch(() => {});
-    }
-    screenshotDataUrl = await compositeAnnotatedScreenshot(
-      rawDataUrl,
-      payload.viewport,
-      payload.pins.map((p) => ({
-        number: p.number,
-        x: p.x,
-        y: p.y,
-        boundingBox: p.element.boundingBox,
-      })),
-      payload.redactions || [],
-    );
+  // Composite one bitmap at a time. Never include a raw capture in the POST.
+  const captures = [];
+  for (const view of payload.captures) {
+    captures.push(await compositeAnnotatedScreenshot(view, payload.pins, payload.redactions));
   }
 
   const response = await fetch(`${settings.serverUrl}/pins`, {
@@ -224,15 +218,13 @@ async function handleSendPins(
       title: payload.title,
       viewport: payload.viewport,
       consoleErrors: payload.consoleErrors,
-      screenshotDataUrl,
+      networkErrors: payload.networkErrors,
+      ...(captures.length === 1 && captures[0].pinNumbers.length === payload.pins.length
+        ? { screenshotDataUrl: captures[0].screenshotDataUrl }
+        : { captures }),
       ...(payload.targetId ? { targetId: payload.targetId } : {}),
       ...(payload.targetName ? { targetName: payload.targetName } : {}),
-      pins: payload.pins.map((p) => ({
-        id: p.id,
-        number: p.number,
-        note: p.note,
-        element: p.element,
-      })),
+      pins: payload.pins,
     }),
   });
 
@@ -428,8 +420,12 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         return;
       }
 
+      case 'CAPTURE_VIEWPORT':
+        sendResponse(await captureViewport(sender.tab));
+        return;
+
       case 'SEND_PINS': {
-        const result = await handleSendPins(message.payload, sender.tab);
+        const result = await handleSendPins(message.payload);
         sendResponse(result);
         return;
       }

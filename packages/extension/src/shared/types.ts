@@ -1,3 +1,5 @@
+import type { NetworkErrorEntry } from '../../../mcp/src/network';
+
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:47832';
 
 export interface ExtensionSettings {
@@ -36,6 +38,7 @@ export interface ComponentHint {
 }
 
 export interface ElementContext {
+  elements?: Array<Pick<ElementContext, 'selector' | 'componentName' | 'text'>>;
   selector: string;
   tag: string;
   id?: string;
@@ -66,6 +69,19 @@ export interface RedactionBox {
   y: number;
   width: number;
   height: number;
+}
+
+export interface ViewPosition {
+  scrollX: number;
+  scrollY: number;
+  viewport: ViewportInfo;
+}
+
+export interface PlacedPin extends ViewPosition {
+  kind: 'region' | 'element';
+  x: number;
+  y: number;
+  element: ElementContext;
 }
 
 export interface LocalPin {
@@ -115,13 +131,12 @@ export interface SendPinsPayload {
   title: string;
   viewport: ViewportInfo;
   consoleErrors: ConsoleErrorEntry[];
-  pins: Array<{
+  networkErrors: NetworkErrorEntry[];
+  captures: Array<ViewPosition & { rawDataUrl: string }>;
+  pins: Array<PlacedPin & {
     id: string;
     number: number;
     note: string;
-    x: number;
-    y: number;
-    element: ElementContext;
   }>;
   redactions: RedactionBox[];
   targetId?: string;
@@ -138,12 +153,11 @@ export type RuntimeMessage =
   | { type: 'GET_ORIGIN_TARGET'; origin: string }
   | { type: 'SET_ORIGIN_TARGET'; origin: string; targetId: string | null }
   | { type: 'PAIR_WITH_NONCE'; bridgeUrl: string; nonce: string }
+  | { type: 'CAPTURE_VIEWPORT' }
   | { type: 'SEND_PINS'; payload: SendPinsPayload }
   | { type: 'GET_BRIDGE_PINS'; url?: string }
   | { type: 'CLEAR_BRIDGE_PINS' };
 
 export type ContentMessage =
   | { type: 'TOGGLE_PIN_MODE'; force?: boolean }
-  | { type: 'GET_PIN_MODE_STATE' }
-  | { type: 'HIDE_FOR_CAPTURE' }
-  | { type: 'SHOW_AFTER_CAPTURE' };
+  | { type: 'GET_PIN_MODE_STATE' };

@@ -11,8 +11,8 @@ export const OVERLAY_CSS = `
   direction: ltr !important;
 }
 :host([hidden]), :host::before, :host::after { display: none !important }
-/* A visible toast can override inherited visibility during a capture. */
-:host([data-capture]) { opacity: 0 !important; visibility: hidden !important }
+/* Opacity hides every child without blurring the newly focused note input. */
+:host([data-capture]) { opacity: 0 !important }
 .ptp-layer {
   --accent: #ff805b;
   --green: #67dfaf;
@@ -81,6 +81,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 }
 .ptp-hover-pill small { color: #e2e2e8; font: 11px/16px system-ui; padding-left: 9px; border-left: 1px solid var(--line) }
 .ptp-pin-ring { border-style: dashed; background: transparent }
+.ptp-region { border-width: 2px; border-radius: 2px; background: #ff805b0d; pointer-events: none }
 .ptp-pin-ring.is-resolved { border-color: var(--green) }
 .ptp-pin, .ptp-popover-num {
   display: grid;

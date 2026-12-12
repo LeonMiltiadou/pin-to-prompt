@@ -258,6 +258,9 @@ export function formatStandalonePrompt(input: StandalonePromptInput): string {
     const el = pin.element;
     lines.push('');
     lines.push(`${pin.number}. **${pin.note || '(no note)'}**`);
+    for (const item of el.elements ?? []) {
+      lines.push(`   - In region: ${item.selector} ${item.componentName || ''} ${JSON.stringify(item.text)}`);
+    }
     lines.push(`   - Selector: \`${el.selector}\``);
     if (el.componentName) {
       const loc = el.debugSource?.fileName
@@ -278,4 +281,34 @@ export function formatStandalonePrompt(input: StandalonePromptInput): string {
   }
 
   return lines.join('\n');
+}
+
+export function regionContext(
+  box: ElementContext['boundingBox'],
+  inspect: (el: Element) => ComponentHint,
+): ElementContext {
+  const elements: NonNullable<ElementContext['elements']> = [];
+  for (const el of document.body.querySelectorAll<HTMLElement>('*')) {
+    if (!el.matches('button,a,input,select,textarea,img,svg,[role]') &&
+        !Array.from(el.childNodes).some(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) continue;
+    const rect = el.getBoundingClientRect();
+    const left = Math.max(box.x, rect.left);
+    const top = Math.max(box.y, rect.top);
+    const right = Math.min(box.x + box.width, rect.right);
+    const bottom = Math.min(box.y + box.height, rect.bottom);
+    if (left >= right || top >= bottom || !el.checkVisibility({ checkOpacity: true })) continue;
+    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    if (!el.contains(hit)) continue;
+    const { componentName } = inspect(el);
+    const text = redactSecretsInText((el.innerText || '').replace(/\s+/g, ' ').trim()).slice(0, 80);
+    elements.push({
+      selector: buildUniqueSelector(el), text,
+      ...(componentName && !/^\$?\u2060?[a-z]{1,2}$/.test(componentName) ? { componentName } : {}),
+    });
+    if (elements.length === 5) break;
+  }
+  return {
+    selector: `Region · ${box.width} × ${box.height}`, tag: 'region', boundingBox: box,
+    elements, classes: [], text: '', outerHtml: '', computedStyles: {},
+  };
 }

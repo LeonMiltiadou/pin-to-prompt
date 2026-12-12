@@ -1,3 +1,5 @@
+import { requestPath, type NetworkErrorEntry } from '../../../mcp/src/network';
+
 // Runs in world: "MAIN" (CSP-safe via chrome.scripting.executeScript)
 // Captures React/Vue/Svelte component hints and recent page console errors for Pin-to-Prompt.
 
@@ -60,6 +62,59 @@ interface MainBridgeWindow extends Window {
   window.addEventListener('unhandledrejection', (event) => {
     pushError('unhandledrejection', event.reason);
   });
+
+  const failures: NetworkErrorEntry[] = [];
+  function record(method: string, urlPath: string | undefined, status: number) {
+    if (!urlPath || (status !== 0 && status < 400)) return;
+    failures.push({ method, urlPath, status, timestamp: new Date().toISOString() });
+    if (failures.length > 5) failures.shift();
+  }
+
+  const originalFetch = window.fetch;
+  window.fetch = function (...args) {
+    const result = originalFetch.apply(this, args);
+    try {
+      const [input, init] = args;
+      const request = input instanceof Request ? input : undefined;
+      const url = request?.url ?? (input instanceof URL ? input.href : input);
+      // Avoid coercing user objects or invoking a method getter twice.
+      const descriptor = init && Object.getOwnPropertyDescriptor(init, 'method');
+      const method = descriptor ? descriptor.value : request?.method ?? 'GET';
+      if (typeof url === 'string' && typeof method === 'string') {
+        const path = requestPath(url, document.baseURI);
+        void result.then(
+          response => { if (response.status >= 400) record(method, path, response.status); },
+          () => record(method, path, 0),
+        ).catch(() => {});
+      }
+    } catch {
+      // Observation must never replace a page's promise or its rejection.
+    }
+    return result;
+  };
+
+  const originalOpen = XMLHttpRequest.prototype.open;
+  const requests = new WeakMap<XMLHttpRequest, { method: string; path: string }>();
+  function onRequestEnd(this: XMLHttpRequest) {
+    const request = requests.get(this);
+    if (request) record(request.method, request.path, this.status);
+  }
+  XMLHttpRequest.prototype.open = function (this: XMLHttpRequest, ...args: Parameters<typeof originalOpen>) {
+    const result = originalOpen.apply(this, args);
+    try {
+      requests.delete(this);
+      const [method, url] = args;
+      const raw = url instanceof URL ? url.href : url;
+      const path = typeof raw === 'string' && requestPath(raw, document.baseURI);
+      if (path && typeof method === 'string') {
+        requests.set(this, { method, path });
+        this.addEventListener('loadend', onRequestEnd);
+      }
+    } catch {
+      // Leave the original request alone.
+    }
+    return result;
+  } as typeof originalOpen;
 
   function inspectFrameworkComponent(el: Element): {
     componentName?: string;
@@ -153,7 +208,7 @@ interface MainBridgeWindow extends Window {
 
   window.addEventListener('pin-to-prompt:get-errors', () => {
     try {
-      document.documentElement.setAttribute('data-ptp-errors', JSON.stringify(errors));
+      document.documentElement.setAttribute('data-ptp-errors', JSON.stringify({ errors, failures }));
     } catch {
       document.documentElement.setAttribute('data-ptp-errors', '[]');
     }

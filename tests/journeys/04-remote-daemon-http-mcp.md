@@ -19,7 +19,7 @@ You run your coding agents on a persistent dev box or across multiple concurrent
 2. **Configure custom Bridge URL in the extension popup:**
    - With an HTTP page active, open the Chrome toolbar popup.
    - Expand **Manual / Remote HTTPS bridge**. Enter `http://127.0.0.1:<PORT>` into **Bridge URL** and an intentionally wrong token into **Pairing token**, then click **Save & Test**.
-   - Verify the badge turns amber/red **Invalid token** with clear feedback.
+   - Verify the badge turns amber/red **Token mismatch** with clear feedback.
    - Replace the token with the real token from `--print-token`, click **Save & Test**, and verify the badge turns green **Connected**.
    - Take a screenshot of the connected popup showing the custom Bridge URL.
 3. **Full pin -> Streamable HTTP `/mcp` -> resolve round-trip:**
@@ -30,5 +30,5 @@ You run your coding agents on a persistent dev box or across multiple concurrent
    - Shut down the daemon cleanly with `SIGTERM` and confirm exit code `0`.
 
 ## Visual & UX Inspection Checklist
-- Inspect the popup screenshot for both the **Invalid token** error state and the **Connected** custom-URL state.
+- Inspect the popup screenshot for both the **Token mismatch** error state and the **Connected** custom-URL state.
 - Confirm the **Show/Hide** token button works cleanly and the form layout remains tidy without horizontal overflow.

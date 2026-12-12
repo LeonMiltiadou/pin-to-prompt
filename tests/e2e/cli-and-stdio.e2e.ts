@@ -42,6 +42,11 @@ function sampleBridgePayload() {
         timestamp: '2026-12-11T10:00:00.000Z',
       },
     ],
+    networkErrors: [{
+      method: 'GET', urlPath: 'https://private-name:private-pass@example.test/usage?private-query#private-fragment',
+      timestamp: '2026-12-11T10:00:00.000Z', status: 503, statusText: 'private-reason',
+      headers: { cookie: 'private-cookie' }, body: 'private-body',
+    }],
     screenshotDataUrl: MINIMAL_PNG_DATA_URL,
     pins: [
       {
@@ -390,6 +395,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
         body: JSON.stringify(sampleBridgePayload()),
       });
       expect(postRes.status).toBe(201);
+      expect(await postRes.text()).not.toContain('private-');
       expect(postRes.headers.get('access-control-allow-origin')).toBe(extOrigin);
 
       // Client 1 reads pins + PNG over stdio MCP
@@ -401,6 +407,8 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
       expect(content1).toHaveLength(2);
       expect(content1[0].text).toContain('Align CTA button vertically with heading');
       expect(content1[0].text).toContain('BillingHeader');
+      expect(content1[0].text).toContain('GET https://example.test/usage (503)');
+      expect(JSON.stringify(get1)).not.toContain('private-');
       expect(content1[0].text).toContain('TypeError: Cannot read properties of undefined');
       expect(content1[1]).toEqual({
         type: 'image',

@@ -408,7 +408,16 @@ function renderSampleAppHtml(options: SampleAppOptions = {}): string {
 export async function startSampleAppServer(options: SampleAppOptions = {}): Promise<SampleAppHandle> {
   const html = renderSampleAppHtml(options);
   const routePath = options.path ?? '/billing';
-  const server = http.createServer((_req, res) => {
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/api/disconnect')) {
+      res.destroy();
+      return;
+    }
+    if (req.url?.startsWith('/api/')) {
+      res.writeHead(req.method === 'POST' ? 403 : 500, 'private-reason');
+      res.end('private-body');
+      return;
+    }
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(html);

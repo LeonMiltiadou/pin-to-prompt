@@ -90,6 +90,13 @@ export function formatPinsForAgent(pins: PinRecord[], batches: Record<string, Ba
       }
     }
 
+    if (sample.networkErrors?.length) {
+      headerLines.push('Failed network requests:');
+      for (const { method, urlPath, status } of sample.networkErrors) {
+        headerLines.push(`- ${method} ${urlPath} (${status || 'network failure'})`);
+      }
+    }
+
     sections.push(headerLines.join('\n'));
 
     const sorted = [...pagePins].sort((a, b) => a.number - b.number || a.createdAt.localeCompare(b.createdAt));
@@ -99,6 +106,16 @@ export function formatPinsForAgent(pins: PinRecord[], batches: Record<string, Ba
       const statusSuffix = pin.status === 'resolved' ? ` [RESOLVED${pin.resolution ? `: ${pin.resolution}` : ''}]` : '';
       lines.push(`### Pin #${pin.number} (${pin.id})${statusSuffix}`);
       lines.push(`- **Note:** ${pin.note || '(no note provided)'}`);
+      if (pin.kind === 'region') {
+        const { x, y, width, height } = el.boundingBox;
+        lines.push(`- **Region:** ${width} × ${height} px at viewport (${x}, ${y}), page (${x + (pin.scrollX ?? 0)}, ${y + (pin.scrollY ?? 0)})`);
+        for (const item of el.elements?.slice(0, 5) ?? []) {
+          const component = item.componentName ? ` · ${item.componentName}` : '';
+          lines.push(`  - \`${item.selector}\`${component}${item.text ? ' · ' + JSON.stringify(item.text) : ''}`);
+        }
+        sections.push(lines.join('\n'));
+        continue;
+      }
       lines.push(`- **Selector:** \`${el.selector}\``);
 
       if (el.componentName) {
@@ -155,7 +172,7 @@ export function createToolHandlers(store: PinStore) {
     }): CallToolResult {
       const status = args.status ?? 'open';
       const includeScreenshot = args.includeScreenshot ?? true;
-      const batchId = normalizeBatchId(args.batchId);
+      let batchId = normalizeBatchId(args.batchId);
       const urlFilter = args.url?.trim() || undefined;
       const hasFilter = Boolean(batchId || urlFilter);
 
@@ -172,50 +189,22 @@ export function createToolHandlers(store: PinStore) {
             content: [{ type: 'text', text: formatOpenBatchesDirectory(openBatches) }],
           };
         }
-        // Exactly 1 open batch -> return full pins + annotated PNG directly (zero extra round-trips)
-        const onlyBatch = openBatches[0];
-        const { pins, captures, batches } = store.getPins({ status: 'open', batchId: onlyBatch.id });
-        const content: CallToolResult['content'] = [
-          {
-            type: 'text',
-            text: formatPinsForAgent(pins, batches),
-          },
-        ];
-        if (includeScreenshot && captures.length > 0) {
-          for (const capture of captures.slice(0, 3)) {
-            const base64 = store.readCaptureBase64(capture);
-            if (base64) {
-              content.push({
-                type: 'image',
-                data: base64,
-                mimeType: capture.mimeType,
-              });
-            }
-          }
-        }
-        return { content };
+        batchId = openBatches[0].id;
       }
 
       const { pins, captures, batches } = store.getPins({ status, url: urlFilter, batchId });
 
-      const content: CallToolResult['content'] = [
-        {
-          type: 'text',
-          text: formatPinsForAgent(pins, batches),
-        },
-      ];
-
-      if (includeScreenshot && captures.length > 0) {
-        // Attach up to 3 most recent annotated captures matching these pins
-        for (const capture of captures.slice(0, 3)) {
-          const base64 = store.readCaptureBase64(capture);
-          if (base64) {
-            content.push({
-              type: 'image',
-              data: base64,
-              mimeType: capture.mimeType,
-            });
-          }
+      const report = { type: 'text' as const, text: formatPinsForAgent(pins, batches) };
+      const content: CallToolResult['content'] = [report];
+      if (includeScreenshot) {
+        for (const capture of captures.slice(0, 4)) {
+          const data = store.readCaptureBase64(capture);
+          if (!data) continue;
+          const matching = pins.filter(pin => pin.captureIds?.includes(capture.id) || pin.captureId === capture.id);
+          const numbers = capture.pinNumbers ?? matching.map(p => p.number);
+          const batch = matching[0]?.batchId;
+          report.text += `\n\nScreenshot ${content.length}${batch ? ' (Batch ' + batch + ')' : ''}: ${numbers.map(n => 'Pin #' + n).join(', ')}`;
+          content.push({ type: 'image', data, mimeType: capture.mimeType });
         }
       }
 
@@ -311,7 +300,7 @@ export function createPinMcpServer(store: PinStore): McpServer {
     {
       title: 'Get Pin-to-Prompt UI pins',
       description:
-        'Retrieve UI feedback pins dropped with the Pin-to-Prompt Chrome extension, including DOM selectors, React/Vue/Svelte component hints, computed styles, console errors, and the annotated page screenshot. Pass batchId (e.g. "#4" or "4") when working across multiple projects or chats.',
+        'Retrieve UI feedback pins dropped with the Pin-to-Prompt Chrome extension, including DOM selectors, React/Vue/Svelte component hints, computed styles, regions, console errors, failed requests, and annotated screenshots. Pass batchId (e.g. "#4" or "4") when working across multiple projects or chats.',
       inputSchema: {
         batchId: z
           .string()
@@ -322,7 +311,7 @@ export function createPinMcpServer(store: PinStore): McpServer {
         includeScreenshot: z
           .boolean()
           .optional()
-          .describe('Include the annotated PNG screenshot as an image block (default: true)'),
+          .describe('Include up to four annotated PNG screenshots as image blocks (default: true)'),
       },
     },
     async (args) => handlers.getPins(args),

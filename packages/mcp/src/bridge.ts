@@ -660,6 +660,7 @@ export function createBridgeServerContext(options: {
             batchId: result.batchId,
             origin: result.origin,
             captureId: result.captureId,
+            captures: result.captures.map(({ id, pinNumbers }) => ({ id, pinNumbers })),
             count: result.pins.length,
             pins: result.pins,
             ...(dispatchResult
